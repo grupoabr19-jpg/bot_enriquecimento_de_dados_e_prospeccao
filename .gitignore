@@ -1,0 +1,11 @@
+dist
+node_modules
+.DS_Store
+.env
+.env.local
+data/*.csv
+*service-account*.json
+*.json
+!package.json
+!tsconfig.json
+!vitest.config.json
