@@ -23,7 +23,16 @@ async function main(): Promise<void> {
   const input = process.argv.slice(2).find((value) => value !== "--") ?? "data/prospects-teste-receita.csv";
   const spreadsheetId = process.env.GOOGLE_SHEET_ID;
   if (!spreadsheetId) throw new Error("GOOGLE_SHEET_ID não configurado.");
-  const rows = parseCsv(await readFile(input, "utf8")).slice(1);
+  const rawRows = parseCsv(await readFile(input, "utf8")).slice(1);
+  const byCnpj = new Map<string, string[]>();
+  for (const row of rawRows) {
+    const cnpj = row[0] ?? "";
+    const current = byCnpj.get(cnpj) ?? row.slice();
+    const secondary = new Set([...(current[4] ?? "").split(","), ...(row[4] ?? "").split(",")].map((item) => item.trim()).filter(Boolean));
+    current[4] = [...secondary].join(",");
+    byCnpj.set(cnpj, current);
+  }
+  const rows = [...byCnpj.values()];
   const existing = await readGoogleSheetRange(spreadsheetId, `'${process.env.GOOGLE_PROSPECTS_SHEET_TAB ?? "Prospects"}'!C2:C`);
   const existingCnpjs = new Set(existing.map((row) => (row[0] ?? "").replace(/\D/g, "")).filter(Boolean));
   const mapped: string[][] = [];
@@ -36,25 +45,29 @@ async function main(): Promise<void> {
       if (response.ok) company = await response.json() as Record<string, any>;
     } catch { /* mantém os dados públicos da Receita */ }
     return [
+    "",
+    "",
+    cnpj,
     company.razao_social || row[1] || `CNPJ ${cnpj}`,
     company.nome_fantasia || row[1] || "",
-    cnpj,
+    company.descricao_situacao_cadastral ?? "ATIVA",
     company.cnae_fiscal ?? row[3] ?? "",
     company.cnae_fiscal_descricao ?? "",
-    (company.cnaes_secundarios ?? []).map((item: any) => item.codigo).join(" | "),
+    [row[3], row[4], ...(company.cnaes_secundarios ?? []).map((item: any) => item.codigo)].filter(Boolean).join(" | "),
     "VAREJO",
+    "",
+    "",
+    "",
+    "",
+    "",
     company.municipio ?? row[5] ?? "",
     company.uf ?? row[6] ?? "",
-    company.cep ?? "",
-    [company.logradouro, company.numero, company.complemento, company.bairro].filter(Boolean).join(", "),
-    [company.ddd_telefone_1, company.ddd_telefone_2].filter(Boolean).join(" | "),
-    company.email ?? row[11] ?? "",
-    company.porte ?? "",
-    company.data_inicio_atividade ?? "",
-    company.capital_social ?? "",
-    "Receita Federal / BrasilAPI",
     "NOVO",
+    "Receita Federal / BrasilAPI",
     new Date().toISOString(),
+    [company.logradouro, company.numero, company.complemento, company.bairro, company.cep].filter(Boolean).join(", "),
+    [company.ddd_telefone_1, company.ddd_telefone_2].filter(Boolean).join(" | ") || [row[7], row[8]].filter(Boolean).join(" "),
+    company.email ?? row[11] ?? "",
   ];
     }));
     mapped.push(...batch);
