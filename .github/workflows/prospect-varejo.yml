@@ -1,0 +1,59 @@
+name: Prospeccao de varejo
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * *"
+
+jobs:
+  prospect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 720
+    permissions:
+      contents: read
+
+    steps:
+      - name: Baixar codigo
+        uses: actions/checkout@v4
+
+      - name: Configurar Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Configurar pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: |
+          pnpm install --frozen-lockfile
+          python -m pip install duckdb
+          pnpm run build
+
+      - name: Executar prospeccao
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          GOOGLE_SHEET_ID: 1WO58NjIIxslftuDX1_CwJP1H4xc7CfrYxJHN-Nb1Epw
+          GOOGLE_SOURCE_SHEET_ID: 18WarJapxqvW4s61k5rjE4qTGsDorr29rJ9QkOG0IO2M
+          GOOGLE_SOURCE_SHEET_TAB: Base de clientes
+          GOOGLE_RETAIL_SHEET_TAB: Varejo
+          GOOGLE_PROSPECTS_SHEET_TAB: Prospects
+          PROSPECT_API_KEY: ${{ secrets.PROSPECT_API_KEY }}
+          PROSPECT_API_BASE_URL: https://api.pesquisaempresas.com.br/api/v1
+          PROSPECT_PROVIDER: receita-bulk
+          PROSPECT_SCOPE: VAREJO
+          PROSPECT_STATUS: ATIVA
+          BRASIL_API_BASE_URL: https://brasilapi.com.br/api
+          BRASIL_API_CNPJ_PATH: /cnpj/v1/{cnpj}
+          RECEITA_PROSPECT_LIMIT: 500
+        run: |
+          node dist/cli/run-retail-prospects.js
+          node dist/cli/import-prospects.js data/prospects-varejo.csv

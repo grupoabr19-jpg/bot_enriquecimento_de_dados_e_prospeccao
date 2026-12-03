@@ -1,6 +1,5 @@
-import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
-import { loadLocalEnv } from "./google-sheets";
+import { loadLocalEnv, readGoogleSheetRange } from "./google-sheets";
 
 const CITIES: Array<[string, string]> = [
   ["BRAGANCA PAULISTA", "SP"], ["JUNDIAI", "SP"], ["ATIBAIA", "SP"],
@@ -49,8 +48,11 @@ async function main(): Promise<void> {
       if (match) selected.push(match.codigo_tom);
     }
   }
-  const csv = await readFile("data/clientes-enriquecidos.csv", "utf8");
-  const cnaes = [...new Set([...csv.matchAll(/;(\d{7});/g)].map((match) => match[1]))];
+  const cnaeRows = await readGoogleSheetRange(
+    process.env.GOOGLE_SHEET_ID ?? "",
+    "'Clientes Enriquecidos'!G2:G",
+  );
+  const cnaes = [...new Set(cnaeRows.flatMap((row) => (row[0] ?? "").match(/\d{7}/g) ?? []))];
   if (!cnaes.length || !selected.length) throw new Error("Não foi possível determinar CNAEs ou municípios da rota.");
   await runPython([...cnaes.flatMap((value) => ["--cnae", value]), ...selected.flatMap((value) => ["--municipio", value]), "--uf", "SP", "--uf", "MG", "--limit", process.env.RECEITA_PROSPECT_LIMIT ?? "100", "--output", "data/prospects-varejo.csv"]);
   process.stdout.write(`Rota varejo processada: ${selected.length} municípios e ${cnaes.length} CNAEs.\n`);
