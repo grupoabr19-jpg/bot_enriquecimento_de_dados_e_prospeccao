@@ -129,10 +129,14 @@ export async function loadLocalEnv(): Promise<void> {
 }
 
 async function readServiceAccount(): Promise<ServiceAccountCredentials> {
-  const filePath = resolve(requiredEnv("GOOGLE_SERVICE_ACCOUNT_FILE"));
+  const filePath = process.env.GOOGLE_SERVICE_ACCOUNT_FILE
+    ? resolve(process.env.GOOGLE_SERVICE_ACCOUNT_FILE)
+    : "<GOOGLE_SERVICE_ACCOUNT_JSON>";
   let credentials: unknown;
   try {
-    credentials = JSON.parse(await readFile(filePath, "utf8")) as unknown;
+    credentials = process.env.GOOGLE_SERVICE_ACCOUNT_JSON
+      ? JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON)
+      : (JSON.parse(await readFile(filePath, "utf8")) as unknown);
   } catch (error) {
     throw new Error(
       `Não foi possível ler o JSON da conta de serviço em ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
