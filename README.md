@@ -180,6 +180,7 @@ Atualizado em 2026-12-03.
 - A gravação atual é incremental por lote de arquivo; a próxima evolução é aplicar deduplicação também contra a própria aba `Prospects` antes de cada novo ciclo e chamar a BrasilAPI para complementar os contatos.
 - Em 2026-12-03, o ciclo incremental foi executado com limite de 500 candidatos: 400 novos prospects foram gravados e 100 duplicados foram ignorados automaticamente. A deduplicação contra a aba `Prospects` está ativa.
 - O projeto inclui `Dockerfile` para execução no Render com Node, Python e DuckDB, permitindo que o Cron Job rode a prospecção sem depender do computador local.
+- A aba `Prospects` foi reconstruída com 500 registros enriquecidos pela BrasilAPI. O layout atual inclui razão social, nome fantasia, CNPJ, CNAEs, cidade, UF, CEP, endereço, telefone, e-mail, porte, data de abertura, capital social, fonte, status e data da consulta.
 
 Comando preparado:
 
