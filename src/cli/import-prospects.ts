@@ -26,21 +26,38 @@ async function main(): Promise<void> {
   const rows = parseCsv(await readFile(input, "utf8")).slice(1);
   const existing = await readGoogleSheetRange(spreadsheetId, `'${process.env.GOOGLE_PROSPECTS_SHEET_TAB ?? "Prospects"}'!C2:C`);
   const existingCnpjs = new Set(existing.map((row) => (row[0] ?? "").replace(/\D/g, "")).filter(Boolean));
-  const mapped = rows.map((row) => [
-    "",
-    row[1] ?? "",
-    row[0] ?? "",
-    "",
-    row[1] ?? "",
-    "ATIVA",
-    row[3] ?? "",
-    "",
-    row[4] ?? "",
+  const mapped = await Promise.all(rows.map(async (row) => {
+    const cnpj = row[0] ?? "";
+    let company: Record<string, any> = {};
+    try {
+      const response = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${cnpj}`);
+      if (response.ok) company = await response.json() as Record<string, any>;
+    } catch { /* mantém os dados públicos da Receita */ }
+    return [
+    company.razao_social ?? row[1] ?? "",
+    cnpj,
+    company.razao_social ?? "",
+    company.nome_fantasia ?? row[1] ?? "",
+    company.descricao_situacao_cadastral ?? "ATIVA",
+    company.cnae_fiscal ?? row[3] ?? "",
+    company.cnae_fiscal_descricao ?? "",
+    (company.cnaes_secundarios ?? []).map((item: any) => item.codigo).join(" | "),
     "VAREJO",
     "",
-    "Receita Federal / CNPJ Aberto",
+    company.municipio ?? row[5] ?? "",
+    company.uf ?? row[6] ?? "",
+    company.cep ?? "",
+    [company.logradouro, company.numero, company.complemento, company.bairro].filter(Boolean).join(", "),
+    [company.ddd_telefone_1, company.ddd_telefone_2].filter(Boolean).join(" | "),
+    company.email ?? row[11] ?? "",
+    company.porte ?? "",
+    company.data_inicio_atividade ?? "",
+    company.capital_social ?? "",
+    "Receita Federal / BrasilAPI",
     "NOVO",
-  ]);
+    new Date().toISOString(),
+  ];
+  }));
   const fresh = mapped.filter((row) => !existingCnpjs.has(row[2].replace(/\D/g, "")));
   await appendGoogleSheetRows(spreadsheetId, process.env.GOOGLE_PROSPECTS_SHEET_TAB ?? "Prospects", fresh);
   process.stdout.write(`Prospects candidatos: ${mapped.length}; novos gravados: ${fresh.length}; duplicados ignorados: ${mapped.length - fresh.length}\n`);
