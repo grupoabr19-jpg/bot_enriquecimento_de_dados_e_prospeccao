@@ -48,7 +48,7 @@ jobs:
           GOOGLE_SOURCE_SHEET_TAB: Base de clientes
           GOOGLE_RETAIL_SHEET_TAB: Varejo
           GOOGLE_PROSPECTS_SHEET_TAB: Prospects
-          PROSPECT_API_KEY: ${{ secrets.PROSPECT_API_KEY }}
+          PROSPECT_API_KEY: ${{ secrets.PROSPECT_API_KEY || vars.PROSPECT_API_KEY }}
           PROSPECT_API_BASE_URL: https://api.pesquisaempresas.com.br/api/v1
           PROSPECT_PROVIDER: receita-bulk
           PROSPECT_SCOPE: VAREJO
