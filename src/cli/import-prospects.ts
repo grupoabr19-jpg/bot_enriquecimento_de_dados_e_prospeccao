@@ -26,7 +26,9 @@ async function main(): Promise<void> {
   const rows = parseCsv(await readFile(input, "utf8")).slice(1);
   const existing = await readGoogleSheetRange(spreadsheetId, `'${process.env.GOOGLE_PROSPECTS_SHEET_TAB ?? "Prospects"}'!C2:C`);
   const existingCnpjs = new Set(existing.map((row) => (row[0] ?? "").replace(/\D/g, "")).filter(Boolean));
-  const mapped = await Promise.all(rows.map(async (row) => {
+  const mapped: string[][] = [];
+  for (let offset = 0; offset < rows.length; offset += 5) {
+    const batch = await Promise.all(rows.slice(offset, offset + 5).map(async (row) => {
     const cnpj = row[0] ?? "";
     let company: Record<string, any> = {};
     try {
@@ -34,16 +36,13 @@ async function main(): Promise<void> {
       if (response.ok) company = await response.json() as Record<string, any>;
     } catch { /* mantém os dados públicos da Receita */ }
     return [
-    company.razao_social ?? row[1] ?? "",
+    company.razao_social || row[1] || `CNPJ ${cnpj}`,
+    company.nome_fantasia || row[1] || "",
     cnpj,
-    company.razao_social ?? "",
-    company.nome_fantasia ?? row[1] ?? "",
-    company.descricao_situacao_cadastral ?? "ATIVA",
     company.cnae_fiscal ?? row[3] ?? "",
     company.cnae_fiscal_descricao ?? "",
     (company.cnaes_secundarios ?? []).map((item: any) => item.codigo).join(" | "),
     "VAREJO",
-    "",
     company.municipio ?? row[5] ?? "",
     company.uf ?? row[6] ?? "",
     company.cep ?? "",
@@ -57,7 +56,9 @@ async function main(): Promise<void> {
     "NOVO",
     new Date().toISOString(),
   ];
-  }));
+    }));
+    mapped.push(...batch);
+  }
   const fresh = mapped.filter((row) => !existingCnpjs.has(row[2].replace(/\D/g, "")));
   await appendGoogleSheetRows(spreadsheetId, process.env.GOOGLE_PROSPECTS_SHEET_TAB ?? "Prospects", fresh);
   process.stdout.write(`Prospects candidatos: ${mapped.length}; novos gravados: ${fresh.length}; duplicados ignorados: ${mapped.length - fresh.length}\n`);
