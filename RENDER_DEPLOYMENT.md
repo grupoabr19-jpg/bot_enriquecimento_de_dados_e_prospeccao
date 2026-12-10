@@ -35,44 +35,9 @@ Em **Project Settings > Script Properties**, crie:
 - `RENDER_BASE_URL`: URL do serviço, sem `/` no final.
 - `BOT_TRIGGER_TOKEN`: valor configurado no Render.
 
-Adicione estas funções ao projeto Apps Script vinculado à planilha:
-
-```javascript
-function iniciarProspeccao() {
-  const properties = PropertiesService.getScriptProperties();
-  const response = UrlFetchApp.fetch(`${properties.getProperty("RENDER_BASE_URL")}/run`, {
-    method: "post",
-    headers: {
-      Authorization: `Bearer ${properties.getProperty("BOT_TRIGGER_TOKEN")}`,
-    },
-    muteHttpExceptions: true,
-  });
-
-  if (response.getResponseCode() !== 202) {
-    throw new Error(
-      `Falha ao iniciar o bot (${response.getResponseCode()}): ${response.getContentText()}`,
-    );
-  }
-  console.log(response.getContentText());
-}
-
-function consultarProspeccao() {
-  const properties = PropertiesService.getScriptProperties();
-  const response = UrlFetchApp.fetch(`${properties.getProperty("RENDER_BASE_URL")}/status`, {
-    headers: {
-      Authorization: `Bearer ${properties.getProperty("BOT_TRIGGER_TOKEN")}`,
-    },
-    muteHttpExceptions: true,
-  });
-
-  if (response.getResponseCode() !== 200) {
-    throw new Error(
-      `Falha ao consultar o bot (${response.getResponseCode()}): ${response.getContentText()}`,
-    );
-  }
-  console.log(response.getContentText());
-}
-```
+Copie o conteúdo de [`apps-script/prospect-trigger.gs`](./apps-script/prospect-trigger.gs)
+para o editor Apps Script vinculado à planilha. Não coloque o token no arquivo;
+ele é lido das Script Properties.
 
 `iniciarProspeccao()` retorna imediatamente com um ID de execução. A rota
 `/status` informa `running`, `succeeded` ou `failed`; uma segunda execução
