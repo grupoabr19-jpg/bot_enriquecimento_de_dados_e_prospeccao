@@ -166,29 +166,40 @@ Set `OPENAI_API_KEY` whenever any step opts into `mode: "cua"`. CUA steps still 
 
 ## Estado atual do bot de prospecção
 
-Atualizado em 2026-12-03.
+Atualizado em 2026-12-10.
 
-- O enriquecimento cadastral dos clientes foi concluído: 10.397 CNPJs processados, 10.370 consultas OK e 27 com erro.
-- A aba `Prospects` da planilha de destino está criada com as colunas de razão social, CNPJ, CNAE, segmento, cidade, UF, produtos potenciais, cliente similar, fonte e status.
-- O primeiro escopo de prospecção é exclusivamente `VAREJO`, limitado às cidades definidas na aba `Varejo` da planilha de origem.
-- O bot não usa IA externa para essa captação. A lógica prevista é: obter CNAEs de referência dos clientes varejistas, consultar empresas ativas por CNAE e município, excluir CNPJs já atendidos, consultar os dados cadastrais e gravar os resultados na aba `Prospects`.
-- As constantes e credenciais ficam no `.env.local`, que não deve ser versionado. A chave da API de prospecção permanece vazia até a validação do endpoint escolhido.
-- A BrasilAPI está configurada em `BRASIL_API_BASE_URL` e é usada para enriquecer CNPJs já conhecidos; ela não substitui uma fonte de descoberta por CNAE e município.
-- A fonte configurada para descoberta é a Pesquisa Empresas: `POST /empresas/busca`, com filtros `cnaes`, `municipios` e `situacaoCadastral`. A API exige uma chave válida no header `Authorization: Bearer`; sem ela, o bot deve parar com erro claro e não gravar resultados.
-- Como alternativa sem dependência de API comercial, foi implementado `scripts/prospects_receita.py`, que consulta os Parquets públicos da Receita/CNPJ Aberto por CNAE, código TOM do município e UF. O teste encontrou 5 estabelecimentos ativos em Jundiaí para o CNAE 4711301 e gravou `data/prospects-teste-receita.csv`.
-- O orquestrador `prospect:varejo:receita` foi executado com 66 municípios da rota e 724 CNAEs de referência, encontrando 100 estabelecimentos ativos no lote configurado. O arquivo foi gravado em `data/prospects-varejo.csv` e os 100 registros foram inseridos na aba `Prospects`.
-- A gravação atual é incremental por lote de arquivo; a próxima evolução é aplicar deduplicação também contra a própria aba `Prospects` antes de cada novo ciclo e chamar a BrasilAPI para complementar os contatos.
-- Em 2026-12-03, o ciclo incremental foi executado com limite de 500 candidatos: 400 novos prospects foram gravados e 100 duplicados foram ignorados automaticamente. A deduplicação contra a aba `Prospects` está ativa.
-- O projeto inclui `Dockerfile` para execução no Render com Node, Python e DuckDB, permitindo que o Cron Job rode a prospecção sem depender do computador local.
-- A aba `Prospects` foi reconstruída com 500 registros enriquecidos pela BrasilAPI. O layout atual inclui razão social, nome fantasia, CNPJ, CNAEs, cidade, UF, CEP, endereço, telefone, e-mail, porte, data de abertura, capital social, fonte, status e data da consulta.
+Esse pipeline de prospecção é determinístico e não treina um modelo de IA:
 
-Comando preparado:
+1. Lê CNAEs principais da aba `Resumo por CNAE` (configurável por `GOOGLE_CNAE_SHEET_TAB`).
+2. Resolve a lista configurada de municípios pela API definida em `PROSPECT_API_BASE_URL`.
+3. Consulta os Parquets públicos da Receita em `scripts/prospects_receita.py`, filtrando estabelecimentos ativos pelo CNAE principal, município e UF. CNPJs já conhecidos na base, em `Clientes Enriquecidos` ou em `Prospects` são excluídos antes do limite; execuções sucessivas avançam para novos registros.
+4. Grava a descoberta em `data/prospects-varejo.csv`.
+5. Importa somente CNPJs válidos ainda não cadastrados em clientes ou em `Prospects`; a planilha `Prospects` mantém os dados brutos e erros de API são registrados em `data/prospects-api-falhas.csv`.
+6. Sincroniza os prospects com `Prospecção Comercial`: consulta Minha Receita e BrasilAPI quando faltam dados, tenta ViaCEP por rua somente com correspondência única e publica apenas registros com CNPJ, razão social, endereço, cidade, UF e CEP válidos. Telefone, e-mail, segmento, score e produtos são preenchidos quando disponíveis, mas não bloqueiam publicação.
+7. CNPJs já existentes em clientes e registros comerciais sem os campos obrigatórios são excluídos da aba comercial; o registro bruto permanece em `Prospects` com `Decisão` e `Motivo` para auditoria e nova tentativa. A origem de clientes não é alterada.
 
-```text
-pnpm prospect:varejo
+Configure `.env.local` com `PROSPECT_API_KEY`, `PROSPECT_API_BASE_URL`, `GOOGLE_SOURCE_SHEET_ID`, `GOOGLE_SOURCE_SHEET_TAB`, `GOOGLE_SHEET_ID` e as credenciais Google. A planilha de origem é somente leitura e deve ser diferente da planilha de destino. Se a aba de CNAEs tiver outro nome ou estiver em outra planilha, configure `GOOGLE_CNAE_SHEET_TAB` e, opcionalmente, `GOOGLE_CNAE_SHEET_ID`. Depois execute o fluxo completo com o Node portátil:
+
+```powershell
+& .\node_modules\node-portable\node-v22.24.0-win-x64\node.exe .\node_modules\typescript\bin\tsc
+& .\node_modules\node-portable\node-v22.24.0-win-x64\node.exe .\dist\cli\run-retail-prospects.js
 ```
 
-O comando só deve ser executado após validar a rota de busca do provedor em `PROSPECT_API_BASE_URL`; a BrasilAPI permanece como fonte de enriquecimento individual, não como mecanismo de descoberta por CNAE.
+`RECEITA_PROSPECT_LIMIT` limita cada lote a 100 registros por padrão; como os CNPJs existentes são excluídos durante a busca, executar novamente avança para os próximos. Para importar manualmente um arquivo já gerado, passe-o explicitamente:
+
+```powershell
+pnpm prospect:import -- data/prospects-varejo.csv
+```
+
+Não execute a importação sem indicar o arquivo: o antigo padrão apontava para `data/prospects-teste-receita.csv` e podia publicar dados de teste.
+
+O exportador de clientes enriquecidos lê as colunas pelo cabeçalho e inclui `Endereço cadastral`, `CEP` e `Fonte Endereço`. O construtor comercial gera um CSV local; ele consulta Minha Receita primeiro, usa BrasilAPI como fallback e mantém CEP em coluna separada. Para sincronizar novamente os prospects brutos já existentes:
+
+```powershell
+& .\node_modules\node-portable\node-v22.24.0-win-x64\node.exe .\dist\cli\sync-commercial-prospects.js
+```
+
+O comando `commercial:addresses` continua disponível para revalidar os endereços de todos os registros comerciais por CNPJ. Falhas e ambiguidades nunca são tratadas como dados completos.
 
 - **Core Execution** — `runSteps()` and `runUserFlow()` for flexible test orchestration in natural language, with smart caching and auto-healing
 - **Multi-Model Assertion Engine** — Consensus-based validation using Claude and Gemini, with an arbiter model to resolve disagreements
@@ -231,10 +242,17 @@ The integration uses a Google service account. Enable the Google Sheets API, sha
 
 ```text
 GOOGLE_SERVICE_ACCOUNT_FILE=C:\Users\you\secure\google-service-account.json
-GOOGLE_SHEET_ID=1WO58NjIIxslftuDX1_CwJP1H4xc7CfrYxJHN-Nb1Epw
+GOOGLE_SOURCE_SHEET_ID=ID_DA_PLANILHA_DA_BASE_DE_CLIENTES
+GOOGLE_SOURCE_SHEET_TAB=Base de clientes
+GOOGLE_SHEET_ID=ID_DA_PLANILHA_DE_DESTINO
+GOOGLE_ENRICHED_SHEET_TAB=Clientes Enriquecidos
 ```
 
-The ID above is from the spreadsheet link supplied for this task. Alternatively, pass it with `--sheet-id`. When configured, the CLI appends successful lookups to the first tab. An empty tab receives the output headers; existing rows are preserved, and CNPJs already present are not duplicated. If the tab has different headers, the command stops without writing to avoid altering unrelated data.
+The source and destination IDs must refer to different spreadsheets. The CLI reads CNPJs from the source tab by locating its `CNPJ` or `CNPJ Completo` header; it does not write to the source. It explicitly targets `Clientes Enriquecidos` in the destination (or `GOOGLE_ENRICHED_SHEET_TAB` if configured), rather than relying on the first tab.
+
+Successful results are synchronized by normalized CNPJ. New CNPJs are appended; existing rows receive values only in blank fields, so manually maintained values and notes are preserved. If the destination has no CEP column, the CLI adds one at the end, extracts CEPs already present in address text, and fills remaining blanks from BrasilAPI. Existing pending rows are changed to `OK` when a successful enrichment is available. Failed lookups are reported but are not published as successful data. Re-running a batch does not add duplicate CNPJs.
+
+Alternatively, pass `--source-sheet-id ID_DA_BASE` and `--sheet-id ID_DE_DESTINO`. When reading a Google Sheets source, a destination ID is required. The enriched CSV is also saved locally after each batch, so completed work remains available if a later batch fails.
 
 The enriched CSV is always saved locally, even when Google Sheets sync is enabled. No Google account credentials or CNPJ data are embedded in the project.
 

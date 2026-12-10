@@ -2,7 +2,6 @@ import { createSign } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
-  ENRICHED_CSV_HEADERS,
   normalizeCnpj,
   type EnrichedCompanyRow,
 } from "./cnpj-enrichment";
@@ -29,37 +28,15 @@ const DESTINATION_HEADERS = [
   "Fonte",
   "Data da Consulta",
   "Observação",
+  "Telefone",
+  "E-mail",
+  "CEP",
 ];
-
-function toDestinationRow(row: EnrichedCompanyRow): string[] {
-  return [
-    "",
-    "",
-    row[0] ?? "",
-    row[1] ?? "",
-    row[2] ?? "",
-    row[3] ?? "",
-    row[4] ?? "",
-    row[5] ?? "",
-    row[6] ?? "",
-    row[7] ?? "",
-    "",
-    "",
-    "",
-    "",
-    "",
-    row[12] ?? "",
-    row[13] ?? "",
-    row[17] ?? "",
-    row[18] ?? "",
-    row[16] ?? "",
-    row[15] ?? "",
-  ];
-}
 
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GOOGLE_SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets";
 const GOOGLE_SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
+const DEFAULT_ENRICHED_SHEET_TAB = "Clientes Enriquecidos";
 
 type ServiceAccountCredentials = {
   type: "service_account";
@@ -271,7 +248,18 @@ async function readSheetValues(
   spreadsheetId: string,
   title: string,
 ): Promise<string[][]> {
-  const range = `'${title.replace(/'/g, "''")}'!A:U`;
+  return readRangeValues(
+    accessToken,
+    spreadsheetId,
+    `'${title.replace(/'/g, "''")}'!A:AZ`,
+  );
+}
+
+async function readRangeValues(
+  accessToken: string,
+  spreadsheetId: string,
+  range: string,
+): Promise<string[][]> {
   const result = await googleRequest<ValuesResponse>(
     accessToken,
     `${GOOGLE_SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
@@ -291,6 +279,16 @@ export async function readGoogleSheetRange(
   return result.values ?? [];
 }
 
+export async function listGoogleSheetTabs(
+  spreadsheetId: string,
+): Promise<string[]> {
+  const accessToken = await getAccessToken();
+  const metadata = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+  return (metadata.sheets ?? [])
+    .map((sheet) => sheet.properties?.title ?? "")
+    .filter(Boolean);
+}
+
 export async function appendGoogleSheetRows(
   spreadsheetId: string,
   sheetTitle: string,
@@ -308,90 +306,409 @@ export async function appendGoogleSheetRows(
 export async function readCnpjsFromGoogleSheet(
   spreadsheetId: string,
   sheetTitle: string,
-  endRow = 23289,
 ): Promise<string[]> {
   const accessToken = await getAccessToken();
-  const range = `'${sheetTitle.replace(/'/g, "''")}'!C2:C${endRow}`;
-  const result = await googleRequest<ValuesResponse>(
+  const title = quoteSheetTitle(sheetTitle);
+  const headers = await readRangeValues(
     accessToken,
-    `${GOOGLE_SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+    spreadsheetId,
+    `${title}!A1:AZ1`,
   );
-  return (result.values ?? [])
+  if (headers.length === 0) {
+    throw new Error(`A aba "${sheetTitle}" da planilha de origem está vazia.`);
+  }
+  const cnpjColumn = headers[0].findIndex((header) =>
+    ["cnpj", "cnpjcompleto"].includes(normalizeHeader(header)),
+  );
+  if (cnpjColumn < 0) {
+    throw new Error(
+      `A aba "${sheetTitle}" da planilha de origem não possui uma coluna CNPJ.`,
+    );
+  }
+  const column = columnName(cnpjColumn);
+  const values = await readRangeValues(
+    accessToken,
+    spreadsheetId,
+    `${title}!${column}2:${column}`,
+  );
+  return values
     .map((row) => row[0]?.trim() ?? "")
     .filter(Boolean);
 }
 
-async function writeSheetValues(
+type SheetWrite = {
+  range: string;
+  majorDimension: "ROWS";
+  values: string[][];
+};
+
+export type GoogleSheetValueWrite = {
+  range: string;
+  values: string[][];
+};
+
+export type GoogleSheetValueClear = {
+  range: string;
+};
+
+async function writeSheetData(
   accessToken: string,
   spreadsheetId: string,
-  range: string,
-  values: string[][],
+  data: SheetWrite[],
 ): Promise<void> {
-  await googleRequest(
+  for (let offset = 0; offset < data.length; offset += 500) {
+    await googleRequest(
+      accessToken,
+      `${GOOGLE_SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          valueInputOption: "RAW",
+          data: data.slice(offset, offset + 500),
+        }),
+      },
+    );
+  }
+}
+
+export async function writeGoogleSheetRanges(
+  spreadsheetId: string,
+  writes: GoogleSheetValueWrite[],
+): Promise<void> {
+  if (writes.length === 0) return;
+  const accessToken = await getAccessToken();
+  await writeSheetData(
     accessToken,
-    `${GOOGLE_SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
-    {
-      method: "POST",
-      body: JSON.stringify({
-        valueInputOption: "RAW",
-        data: [{ range, majorDimension: "ROWS", values }],
-      }),
-    },
+    spreadsheetId,
+    writes.map((write) => ({
+      range: write.range,
+      majorDimension: "ROWS",
+      values: write.values,
+    })),
   );
 }
 
-function sameHeaders(actual: string[]): boolean {
-  return DESTINATION_HEADERS.every(
-    (header, index) => actual[index]?.trim() === header,
+export async function clearGoogleSheetRanges(
+  spreadsheetId: string,
+  ranges: GoogleSheetValueClear[],
+): Promise<void> {
+  if (ranges.length === 0) return;
+  const accessToken = await getAccessToken();
+  for (let offset = 0; offset < ranges.length; offset += 500) {
+    await googleRequest(
+      accessToken,
+      `${GOOGLE_SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values:batchClear`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ranges: ranges.slice(offset, offset + 500).map(({ range }) => range),
+        }),
+      },
+    );
+  }
+}
+
+function normalizeHeader(value: string | undefined): string {
+  return (value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function columnName(index: number): string {
+  let column = "";
+  let value = index + 1;
+  while (value > 0) {
+    const remainder = (value - 1) % 26;
+    column = String.fromCharCode(65 + remainder) + column;
+    value = Math.floor((value - 1) / 26);
+  }
+  return column;
+}
+
+function extractCepFromAddress(value: string): string {
+  const match = value.match(/(?:^|\D)(\d{5})-?(\d{3})(?!\d)/);
+  return match ? `${match[1]}${match[2]}` : "";
+}
+
+function quoteSheetTitle(title: string): string {
+  return `'${title.replace(/'/g, "''")}'`;
+}
+
+function companyFields(row: EnrichedCompanyRow): Map<string, string> {
+  return new Map([
+    ["cnpj", row[0] ?? ""],
+    ["razaosocial", row[1] ?? ""],
+    ["nomefantasia", row[2] ?? ""],
+    ["situacaocadastral", row[3] ?? ""],
+    ["cnaeprincipal", row[4] ?? ""],
+    ["descricaocnaeprincipal", row[5] ?? ""],
+    ["cnaessecundarios", row[6] ?? ""],
+    ["todososcnaes", row[7] ?? ""],
+    ["cidade", row[12] ?? ""],
+    ["uf", row[13] ?? ""],
+    ["statusdaconsulta", row[17] ?? ""],
+    ["fonte", row[18] ?? ""],
+    ["datadaconsulta", row[16] ?? ""],
+    ["observacao", row[15] ?? ""],
+    ["telefone", ""],
+    ["email", ""],
+    ["cep", row[14] ?? ""],
+  ]);
+}
+
+const HEADER_FIELDS: Record<string, string> = {
+  cnpj: "cnpj",
+  cnpjcompleto: "cnpj",
+  razaosocial: "razaosocial",
+  nomefantasia: "nomefantasia",
+  situacaocadastral: "situacaocadastral",
+  cnaeprincipal: "cnaeprincipal",
+  descricaocnaeprincipal: "descricaocnaeprincipal",
+  cnaessecundarios: "cnaessecundarios",
+  todososcnaes: "todososcnaes",
+  cidade: "cidade",
+  municipio: "cidade",
+  uf: "uf",
+  statusdaconsulta: "statusdaconsulta",
+  fonte: "fonte",
+  datadaconsulta: "datadaconsulta",
+  observacao: "observacao",
+  endereco: "observacao",
+  enderecocompleto: "observacao",
+  enderecocadastral: "observacao",
+  logradouro: "observacao",
+  telefone: "telefone",
+  email: "email",
+  cep: "cep",
+  codigopostal: "cep",
+};
+
+function fieldValue(header: string, fields: Map<string, string>): string {
+  const field = HEADER_FIELDS[normalizeHeader(header)];
+  return field ? fields.get(field) ?? "" : "";
+}
+
+function buildRow(headers: string[], row: EnrichedCompanyRow): string[] {
+  const fields = companyFields(row);
+  return headers.map((header) => fieldValue(header, fields));
+}
+
+export type GoogleSheetSyncPlan = {
+  writes: SheetWrite[];
+  appendedRows: number;
+  updatedRows: number;
+  updatedCells: number;
+  skippedRows: number;
+};
+
+export function planEnrichedClientSync(
+  existingRows: string[][],
+  rows: EnrichedCompanyRow[],
+  sheetTitle = DEFAULT_ENRICHED_SHEET_TAB,
+): GoogleSheetSyncPlan {
+  const title = quoteSheetTitle(sheetTitle);
+  const writes: SheetWrite[] = [];
+  const updatedRowNumbers = new Set<number>();
+  let updatedCells = 0;
+  const currentRows = existingRows.map((row) => [...row]);
+  let headers = currentRows[0] ? [...currentRows[0]] : [];
+
+  if (currentRows.length === 0) {
+    headers = [...DESTINATION_HEADERS];
+    writes.push({
+      range: `${title}!A1`,
+      majorDimension: "ROWS",
+      values: [headers],
+    });
+  } else {
+    const cnpjColumn = headers.findIndex((header) =>
+      ["cnpj", "cnpjcompleto"].includes(normalizeHeader(header)),
+    );
+    if (cnpjColumn < 0) {
+      throw new Error(
+        `A primeira linha da aba "${sheetTitle}" não possui uma coluna CNPJ. Nenhum dado foi gravado.`,
+      );
+    }
+    if (!headers.some((header) => ["cep", "codigopostal"].includes(normalizeHeader(header)))) {
+      const lastHeaderColumn = headers.reduce(
+        (last, header, index) => (header.trim() ? index : last),
+        -1,
+      );
+      const lastUsedColumn = currentRows.reduce(
+        (last, row) => Math.max(last, row.length - 1),
+        lastHeaderColumn,
+      );
+      const cepColumn = lastUsedColumn + 1;
+      headers[cepColumn] = "CEP";
+      writes.push({
+        range: `${title}!${columnName(cepColumn)}1`,
+        majorDimension: "ROWS",
+        values: [["CEP"]],
+      });
+    }
+  }
+
+  const cnpjColumn = headers.findIndex((header) =>
+    ["cnpj", "cnpjcompleto"].includes(normalizeHeader(header)),
   );
+  const cepColumn = headers.findIndex((header) =>
+    ["cep", "codigopostal"].includes(normalizeHeader(header)),
+  );
+  const addressColumns = headers
+    .map((header, index) => ({ header: normalizeHeader(header), index }))
+    .filter(({ header }) =>
+      [
+        "observacao",
+        "endereco",
+        "enderecocompleto",
+        "enderecocadastral",
+        "logradouro",
+      ].includes(header),
+    )
+    .map(({ index }) => index);
+  const existingByCnpj = new Map<string, number[]>();
+  for (let index = 1; index < currentRows.length; index++) {
+    const cnpj = normalizeCnpj(currentRows[index][cnpjColumn] ?? "");
+    if (cnpj) {
+      existingByCnpj.set(cnpj, [...(existingByCnpj.get(cnpj) ?? []), index]);
+    }
+  }
+
+  for (let rowIndex = 1; rowIndex < currentRows.length; rowIndex++) {
+    const existing = currentRows[rowIndex];
+    if (existing[cepColumn]?.trim()) continue;
+    const address = addressColumns
+      .map((column) => existing[column] ?? "")
+      .filter(Boolean)
+      .join(" ");
+    const cep = extractCepFromAddress(address);
+    if (cep) {
+      writes.push({
+        range: `${title}!${columnName(cepColumn)}${rowIndex + 1}`,
+        majorDimension: "ROWS",
+        values: [[cep]],
+      });
+      existing[cepColumn] = cep;
+      updatedCells++;
+      updatedRowNumbers.add(rowIndex + 1);
+    }
+  }
+
+  const appended: string[][] = [];
+  const uniqueRows = new Map<string, EnrichedCompanyRow>();
+  for (const row of rows) {
+    if (row[17] === "OK" && normalizeCnpj(row[0] ?? "")) {
+      uniqueRows.set(normalizeCnpj(row[0]), row);
+    }
+  }
+
+  for (const [cnpj, row] of uniqueRows) {
+    const rowIndexes = existingByCnpj.get(cnpj);
+    if (!rowIndexes) {
+      appended.push(buildRow(headers, row));
+      continue;
+    }
+
+    const fields = companyFields(row);
+    const statusColumn = headers.findIndex(
+      (header) => normalizeHeader(header) === "statusdaconsulta",
+    );
+    for (const rowIndex of rowIndexes) {
+      const existing = currentRows[rowIndex];
+      const refreshStatus = normalizeHeader(existing[statusColumn]) !== "ok";
+      const changedColumns: Array<{ index: number; value: string }> = [];
+      for (let column = 0; column < headers.length; column++) {
+        const proposed = fieldValue(headers[column], fields);
+        if (!proposed) continue;
+        const current = existing[column]?.trim() ?? "";
+        const field = normalizeHeader(headers[column]);
+        const isSyncMetadata = [
+          "statusdaconsulta",
+          "fonte",
+          "datadaconsulta",
+        ].includes(field);
+        if (!current || (refreshStatus && isSyncMetadata)) {
+          if (current !== proposed) {
+            changedColumns.push({ index: column, value: proposed });
+          }
+        }
+      }
+
+      for (let offset = 0; offset < changedColumns.length; ) {
+        const start = offset;
+        while (
+          offset + 1 < changedColumns.length &&
+          changedColumns[offset + 1].index === changedColumns[offset].index + 1
+        ) {
+          offset++;
+        }
+        const firstColumn = changedColumns[start].index;
+        const lastColumn = changedColumns[offset].index;
+        writes.push({
+          range: `${title}!${columnName(firstColumn)}${rowIndex + 1}:${columnName(lastColumn)}${rowIndex + 1}`,
+          majorDimension: "ROWS",
+          values: [
+            changedColumns
+              .slice(start, offset + 1)
+              .map((change) => change.value),
+          ],
+        });
+        updatedCells += offset - start + 1;
+        offset++;
+      }
+      if (changedColumns.length > 0) {
+        updatedRowNumbers.add(rowIndex + 1);
+      }
+    }
+  }
+
+  if (appended.length > 0) {
+    writes.push({
+      range: `${title}!A${currentRows.length === 0 ? 2 : currentRows.length + 1}`,
+      majorDimension: "ROWS",
+      values: appended,
+    });
+  }
+
+  return {
+    writes,
+    appendedRows: appended.length,
+    updatedRows: updatedRowNumbers.size,
+    updatedCells,
+    skippedRows: rows.filter((row) => row[17] !== "OK").length,
+  };
 }
 
 export async function syncWithGoogleSheets(
   rows: EnrichedCompanyRow[],
   spreadsheetId: string,
-): Promise<{ spreadsheetUrl: string; appendedRows: number }> {
+  sheetTitle = process.env.GOOGLE_ENRICHED_SHEET_TAB ?? DEFAULT_ENRICHED_SHEET_TAB,
+): Promise<{
+  spreadsheetUrl: string;
+  appendedRows: number;
+  updatedRows: number;
+  updatedCells: number;
+  skippedRows: number;
+}> {
   const accessToken = await getAccessToken();
   const metadata = await getSpreadsheetMetadata(accessToken, spreadsheetId);
-  const sheetTitle = metadata.sheets?.[0]?.properties?.title;
-  if (!sheetTitle) {
-    throw new Error("A planilha não possui uma aba disponível para escrita.");
+  if (!metadata.sheets?.some((sheet) => sheet.properties?.title === sheetTitle)) {
+    throw new Error(`A planilha de destino não possui a aba "${sheetTitle}".`);
   }
 
   const existingRows = await readSheetValues(accessToken, spreadsheetId, sheetTitle);
-  const uniqueRows = new Map<string, EnrichedCompanyRow>();
-  for (const row of rows) {
-    if (row[17] === "OK") {
-      uniqueRows.set(normalizeCnpj(row[0]), row);
-    }
-  }
-  const dataRows = [...uniqueRows.values()].map(toDestinationRow);
-  let startRow = 1;
-  let rowsToWrite: string[][];
-
-  if (existingRows.length === 0) {
-    rowsToWrite = [DESTINATION_HEADERS, ...dataRows];
-  } else {
-    if (!sameHeaders(existingRows[0])) {
-      throw new Error(
-        "A primeira linha da aba não corresponde às colunas do enriquecimento. Nenhum dado foi gravado.",
-      );
-    }
-    const existingCnpjs = new Set(
-      existingRows.slice(1).map((row) => normalizeCnpj(row[2] ?? "")),
-    );
-    rowsToWrite = dataRows.filter((row) => !existingCnpjs.has(normalizeCnpj(row[2])));
-    startRow = existingRows.length + 1;
-  }
-
-  if (rowsToWrite.length > 0) {
-    const range = `'${sheetTitle.replace(/'/g, "''")}'!A${startRow}`;
-    await writeSheetValues(accessToken, spreadsheetId, range, rowsToWrite);
-  }
+  const plan = planEnrichedClientSync(existingRows, rows, sheetTitle);
+  await writeSheetData(accessToken, spreadsheetId, plan.writes);
 
   return {
     spreadsheetUrl:
       metadata.spreadsheetUrl ??
       `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
-    appendedRows: existingRows.length === 0 ? dataRows.length : rowsToWrite.length,
+    appendedRows: plan.appendedRows,
+    updatedRows: plan.updatedRows,
+    updatedCells: plan.updatedCells,
+    skippedRows: plan.skippedRows,
   };
 }

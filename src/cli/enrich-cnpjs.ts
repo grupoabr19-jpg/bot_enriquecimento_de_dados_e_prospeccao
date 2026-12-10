@@ -80,21 +80,38 @@ async function run(options: CliOptions): Promise<void> {
     return;
   }
 
-  if (!options.input && !options.sourceSheetId) {
+  if (options.input && options.sourceSheetId) {
+    throw new Error("--input e --source-sheet-id não podem ser usados juntos.");
+  }
+  const sourceSheetId =
+    options.sourceSheetId ??
+    (options.input ? undefined : process.env.GOOGLE_SOURCE_SHEET_ID);
+  const spreadsheetId = options.sheetId ?? process.env.GOOGLE_SHEET_ID;
+  if (!options.input && !sourceSheetId) {
     throw new Error(`Informe --input, --source-sheet-id ou --template.\n${usage()}`);
+  }
+  if (sourceSheetId && !spreadsheetId) {
+    throw new Error(
+      "Para ler a base de clientes do Google Sheets, configure GOOGLE_SHEET_ID ou informe --sheet-id para a planilha de destino.",
+    );
+  }
+  if (sourceSheetId && sourceSheetId === spreadsheetId) {
+    throw new Error(
+      "A planilha de origem e a de destino precisam ser diferentes. Nenhum dado foi gravado.",
+    );
   }
 
   const inputPath = options.input ? resolve(options.input) : undefined;
   const outputPath = resolve(options.output ?? "data/cnpjs-enriquecidos.csv");
-  const cnpjs = options.sourceSheetId
+  const cnpjs = sourceSheetId
     ? await readCnpjsFromGoogleSheet(
-        options.sourceSheetId,
+        sourceSheetId,
         process.env.GOOGLE_SOURCE_SHEET_TAB ?? "Base de clientes",
       )
     : parseCnpjInput(await readFile(inputPath!, "utf8"));
   const uniqueCnpjs = [...new Set(cnpjs.map(normalizeCnpj).filter(Boolean))];
   if (uniqueCnpjs.length === 0) {
-    throw new Error("Nenhum CNPJ foi encontrado no CSV de entrada.");
+    throw new Error("Nenhum CNPJ válido foi encontrado na origem selecionada.");
   }
 
   const batchSize = options.batchSize ?? Number(process.env.CNPJ_BATCH_SIZE ?? 50);
@@ -119,11 +136,10 @@ async function run(options: CliOptions): Promise<void> {
       await mkdir(dirname(outputPath), { recursive: true });
       await writeFile(outputPath, serializeCsv([ENRICHED_CSV_HEADERS, ...rows]), "utf8");
 
-      const spreadsheetId = options.sheetId ?? process.env.GOOGLE_SHEET_ID;
       if (spreadsheetId) {
         const result = await syncWithGoogleSheets(batchRows, spreadsheetId);
         process.stdout.write(
-          `Lote ${batchNumber} gravado: ${result.appendedRows} nova(s) linha(s) em ${result.spreadsheetUrl}\n`,
+          `Lote ${batchNumber} sincronizado: ${result.appendedRows} novo(s), ${result.updatedRows} atualizado(s), ${result.updatedCells} célula(s) corrigida(s), ${result.skippedRows} com erro em ${result.spreadsheetUrl}\n`,
         );
       }
     }
@@ -135,17 +151,6 @@ async function run(options: CliOptions): Promise<void> {
   process.stdout.write(
     `Consultas OK: ${rows.filter((row) => row[17] === "OK").length}; com erro: ${rows.filter((row) => row[17] !== "OK").length}.\n`,
   );
-
-  const spreadsheetId = options.sheetId ?? process.env.GOOGLE_SHEET_ID;
-  if (options.sheetId || process.env.GOOGLE_SHEET_ID) {
-    if (!spreadsheetId) {
-      throw new Error("Informe --sheet-id ou configure GOOGLE_SHEET_ID.");
-    }
-    const result = await syncWithGoogleSheets(rows, spreadsheetId);
-    process.stdout.write(
-      `Google Sheets: ${result.appendedRows} novas linhas gravadas em ${result.spreadsheetUrl}\n`,
-    );
-  }
 }
 
 const options = parseArgs(process.argv.slice(2));

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 from pathlib import Path
 
 import duckdb
@@ -24,6 +25,7 @@ def main() -> None:
     parser.add_argument("--municipio", action="append", required=True)
     parser.add_argument("--uf", action="append", required=True)
     parser.add_argument("--limit", type=int, default=100)
+    parser.add_argument("--exclude-cnpjs", help="CSV com coluna cnpj para avançar além dos registros já conhecidos")
     parser.add_argument("--output", default="data/prospects-receita.csv")
     args = parser.parse_args()
 
@@ -34,6 +36,21 @@ def main() -> None:
     placeholders_cnae = ",".join("?" for _ in cnaes)
     placeholders_municipio = ",".join("?" for _ in municipios)
     placeholders_uf = ",".join("?" for _ in ufs)
+    excluded_cnpjs: set[str] = set()
+    if args.exclude_cnpjs:
+        with open(args.exclude_cnpjs, encoding="utf-8-sig", newline="") as handle:
+            for row in csv.DictReader(handle):
+                value = re.sub(r"[^0-9A-Z]", "", str(row.get("cnpj", "")).upper())
+                if value:
+                    excluded_cnpjs.add(value)
+
+    con.execute("CREATE TEMP TABLE known_cnpjs (cnpj VARCHAR)")
+    if excluded_cnpjs:
+        con.executemany(
+            "INSERT INTO known_cnpjs VALUES (?)",
+            [(value,) for value in sorted(excluded_cnpjs)],
+        )
+
     sql = f"""
         SELECT
           cnpj_basico || cnpj_ordem || cnpj_dv AS cnpj,
@@ -48,11 +65,17 @@ def main() -> None:
           ddd2,
           telefone2,
           correio_eletronico
-        FROM read_parquet(?)
+        FROM read_parquet(?) AS establishments
         WHERE situacao_cadastral = '02'
           AND cnae_fiscal_principal IN ({placeholders_cnae})
           AND municipio IN ({placeholders_municipio})
           AND uf IN ({placeholders_uf})
+          AND NOT EXISTS (
+            SELECT 1
+            FROM known_cnpjs
+            WHERE known_cnpjs.cnpj =
+              establishments.cnpj_basico || establishments.cnpj_ordem || establishments.cnpj_dv
+          )
         LIMIT ?
     """
     output_rows: list[tuple] = []
