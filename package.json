@@ -27,6 +27,7 @@
     "format:check": "prettier --check 'src/**/*.ts' '*.json' '*.ts'",
     "install:chromium": "playwright install chromium",
     "enrich:cnpj": "node dist/cli/enrich-cnpjs.js",
+    "start": "node dist/server.js",
     "prospect:varejo": "node dist/cli/run-retail-prospects.js",
     "prospect:receita": "python scripts/prospects_receita.py",
     "prospect:import": "node dist/cli/import-prospects.js",
