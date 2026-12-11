@@ -1,10 +1,5 @@
-import { createSign } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import {
-  normalizeCnpj,
-  type EnrichedCompanyRow,
-} from "./cnpj-enrichment";
+import { normalizeCnpj, type EnrichedCompanyRow } from "./cnpj-enrichment";
 
 const DESTINATION_HEADERS = [
   "Código do Cliente",
@@ -33,40 +28,12 @@ const DESTINATION_HEADERS = [
   "CEP",
 ];
 
-const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
-const GOOGLE_SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets";
-const GOOGLE_SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
 const DEFAULT_ENRICHED_SHEET_TAB = "Clientes Enriquecidos";
-
-type ServiceAccountCredentials = {
-  type: "service_account";
-  client_email: string;
-  private_key: string;
-  private_key_id?: string;
-  token_uri?: string;
-};
-
-type TokenResponse = {
-  access_token?: string;
-  error?: string;
-  error_description?: string;
-};
-
-type SpreadsheetMetadata = {
-  spreadsheetUrl?: string;
-  sheets?: Array<{ properties?: { title?: string } }>;
-};
-
-type ValuesResponse = {
-  values?: string[][];
-};
 
 function requiredEnv(name: string): string {
   const value = process.env[name]?.trim();
   if (!value) {
-    throw new Error(
-      `Configure ${name} no arquivo .env.local para usar a integração Google.`,
-    );
+    throw new Error(`Configure ${name} no ambiente do serviço ou no arquivo .env.local.`);
   }
   return value;
 }
@@ -75,12 +42,7 @@ async function readEnvFile(): Promise<string[]> {
   try {
     return (await readFile(".env.local", "utf8")).split(/\r?\n/);
   } catch (error) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      error.code === "ENOENT"
-    ) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
       return [];
     }
     throw error;
@@ -105,188 +67,60 @@ export async function loadLocalEnv(): Promise<void> {
   }
 }
 
-async function readServiceAccount(): Promise<ServiceAccountCredentials> {
-  const filePath = process.env.GOOGLE_SERVICE_ACCOUNT_FILE
-    ? resolve(process.env.GOOGLE_SERVICE_ACCOUNT_FILE)
-    : "<GOOGLE_SERVICE_ACCOUNT_JSON>";
-  let credentials: unknown;
-  try {
-    credentials = process.env.GOOGLE_SERVICE_ACCOUNT_JSON
-      ? JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON)
-      : (JSON.parse(await readFile(filePath, "utf8")) as unknown);
-  } catch (error) {
-    throw new Error(
-      `Não foi possível ler o JSON da conta de serviço em ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
+type AppsScriptApiResponse = {
+  ok?: boolean;
+  result?: unknown;
+  error?: string;
+};
 
-  if (!credentials || typeof credentials !== "object") {
-    throw new Error("O arquivo de credenciais não contém um objeto JSON.");
-  }
-  const parsed = credentials as Record<string, unknown>;
-  if (
-    parsed.type !== "service_account" ||
-    typeof parsed.client_email !== "string" ||
-    typeof parsed.private_key !== "string"
-  ) {
-    throw new Error(
-      "O arquivo de credenciais não contém uma conta de serviço Google válida.",
-    );
-  }
-  return {
-    type: "service_account",
-    client_email: parsed.client_email,
-    private_key: parsed.private_key,
-    private_key_id:
-      typeof parsed.private_key_id === "string" ? parsed.private_key_id : undefined,
-    token_uri: typeof parsed.token_uri === "string" ? parsed.token_uri : undefined,
-  };
-}
-
-function encodeJwtPart(value: object): string {
-  return Buffer.from(JSON.stringify(value)).toString("base64url");
-}
-
-function createServiceAccountAssertion(
-  credentials: ServiceAccountCredentials,
-  nowSeconds = Math.floor(Date.now() / 1000),
-): string {
-  if (credentials.token_uri && credentials.token_uri !== GOOGLE_TOKEN_URL) {
-    throw new Error("O token_uri da conta de serviço não é o endpoint OAuth esperado.");
-  }
-
-  const header = encodeJwtPart({
-    alg: "RS256",
-    typ: "JWT",
-    kid: credentials.private_key_id,
-  });
-  const claims = encodeJwtPart({
-    iss: credentials.client_email,
-    scope: GOOGLE_SHEETS_SCOPE,
-    aud: GOOGLE_TOKEN_URL,
-    iat: nowSeconds,
-    exp: nowSeconds + 3600,
-  });
-  const unsignedToken = `${header}.${claims}`;
-  const signer = createSign("RSA-SHA256");
-  signer.update(unsignedToken);
-  signer.end();
-  return `${unsignedToken}.${signer.sign(credentials.private_key).toString("base64url")}`;
-}
-
-async function getAccessToken(): Promise<string> {
-  const credentials = await readServiceAccount();
-  const assertion = createServiceAccountAssertion(credentials);
-  const response = await fetch(GOOGLE_TOKEN_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion,
-    }),
-  });
-  const data = (await response.json()) as TokenResponse;
-  if (!response.ok) {
-    throw new Error(
-      `Google OAuth retornou HTTP ${response.status}: ${data.error_description ?? data.error ?? "erro desconhecido"}.`,
-    );
-  }
-  if (!data.access_token) {
-    throw new Error("Google OAuth não retornou access token.");
-  }
-  return data.access_token;
-}
-
-async function googleRequest<T>(
-  accessToken: string,
-  url: string,
-  init?: RequestInit,
+async function appsScriptApiRequest<T>(
+  action: string,
+  payload: Record<string, unknown> = {},
 ): Promise<T> {
+  const url = requiredEnv("GOOGLE_SHEETS_API_URL").replace(/\/+$/, "");
+  const token = requiredEnv("GOOGLE_SHEETS_API_TOKEN");
   const response = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
-      ...init?.headers,
-    },
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, token, ...payload }),
+    signal: AbortSignal.timeout(90_000),
   });
   const text = await response.text();
-  let parsedBody: unknown;
+  let parsed: unknown;
   try {
-    parsedBody = JSON.parse(text) as unknown;
+    parsed = JSON.parse(text) as unknown;
   } catch {
     throw new Error(
-      `Google Sheets API retornou uma resposta inválida (HTTP ${response.status}).`,
+      `Apps Script Sheets API retornou uma resposta inválida (HTTP ${response.status}).`,
     );
   }
-  if (!parsedBody || typeof parsedBody !== "object") {
+  if (!parsed || typeof parsed !== "object") {
     throw new Error(
-      `Google Sheets API retornou uma resposta inválida (HTTP ${response.status}).`,
+      `Apps Script Sheets API retornou uma resposta inválida (HTTP ${response.status}).`,
     );
   }
-  const body = parsedBody as T & { error?: { message?: string } };
-  if (!response.ok) {
+
+  const body = parsed as AppsScriptApiResponse;
+  if (!response.ok || body.ok !== true) {
     throw new Error(
-      `Google Sheets API retornou HTTP ${response.status}: ${body.error?.message ?? "erro desconhecido"}.`,
+      `Apps Script Sheets API rejeitou "${action}" (HTTP ${response.status}): ${body.error ?? "erro desconhecido"}.`,
     );
   }
-  return body;
-}
-
-async function getSpreadsheetMetadata(
-  accessToken: string,
-  spreadsheetId: string,
-): Promise<SpreadsheetMetadata> {
-  return googleRequest<SpreadsheetMetadata>(
-    accessToken,
-    `${GOOGLE_SHEETS_API}/${encodeURIComponent(spreadsheetId)}?fields=spreadsheetUrl,sheets.properties.title`,
-  );
-}
-
-async function readSheetValues(
-  accessToken: string,
-  spreadsheetId: string,
-  title: string,
-): Promise<string[][]> {
-  return readRangeValues(
-    accessToken,
-    spreadsheetId,
-    `'${title.replace(/'/g, "''")}'!A:AZ`,
-  );
-}
-
-async function readRangeValues(
-  accessToken: string,
-  spreadsheetId: string,
-  range: string,
-): Promise<string[][]> {
-  const result = await googleRequest<ValuesResponse>(
-    accessToken,
-    `${GOOGLE_SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
-  );
-  return result.values ?? [];
+  return body.result as T;
 }
 
 export async function readGoogleSheetRange(
   spreadsheetId: string,
   range: string,
 ): Promise<string[][]> {
-  const accessToken = await getAccessToken();
-  const result = await googleRequest<ValuesResponse>(
-    accessToken,
-    `${GOOGLE_SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
-  );
-  return result.values ?? [];
+  return appsScriptApiRequest<string[][]>("readRange", {
+    spreadsheetId,
+    range,
+  });
 }
 
-export async function listGoogleSheetTabs(
-  spreadsheetId: string,
-): Promise<string[]> {
-  const accessToken = await getAccessToken();
-  const metadata = await getSpreadsheetMetadata(accessToken, spreadsheetId);
-  return (metadata.sheets ?? [])
-    .map((sheet) => sheet.properties?.title ?? "")
-    .filter(Boolean);
+export async function listGoogleSheetTabs(spreadsheetId: string): Promise<string[]> {
+  return appsScriptApiRequest<string[]>("listTabs", { spreadsheetId });
 }
 
 export async function appendGoogleSheetRows(
@@ -295,25 +129,19 @@ export async function appendGoogleSheetRows(
   values: string[][],
 ): Promise<void> {
   if (values.length === 0) return;
-  const accessToken = await getAccessToken();
-  await googleRequest(
-    accessToken,
-    `${GOOGLE_SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${sheetTitle.replace(/'/g, "''")}'!A:Z`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
-    { method: "POST", body: JSON.stringify({ majorDimension: "ROWS", values }) },
-  );
+  await appsScriptApiRequest("appendRows", {
+    spreadsheetId,
+    sheetTitle,
+    values,
+  });
 }
 
 export async function readCnpjsFromGoogleSheet(
   spreadsheetId: string,
   sheetTitle: string,
 ): Promise<string[]> {
-  const accessToken = await getAccessToken();
   const title = quoteSheetTitle(sheetTitle);
-  const headers = await readRangeValues(
-    accessToken,
-    spreadsheetId,
-    `${title}!A1:AZ1`,
-  );
+  const headers = await readGoogleSheetRange(spreadsheetId, `${title}!A1:AZ1`);
   if (headers.length === 0) {
     throw new Error(`A aba "${sheetTitle}" da planilha de origem está vazia.`);
   }
@@ -321,19 +149,11 @@ export async function readCnpjsFromGoogleSheet(
     ["cnpj", "cnpjcompleto"].includes(normalizeHeader(header)),
   );
   if (cnpjColumn < 0) {
-    throw new Error(
-      `A aba "${sheetTitle}" da planilha de origem não possui uma coluna CNPJ.`,
-    );
+    throw new Error(`A aba "${sheetTitle}" da planilha de origem não possui uma coluna CNPJ.`);
   }
   const column = columnName(cnpjColumn);
-  const values = await readRangeValues(
-    accessToken,
-    spreadsheetId,
-    `${title}!${column}2:${column}`,
-  );
-  return values
-    .map((row) => row[0]?.trim() ?? "")
-    .filter(Boolean);
+  const values = await readGoogleSheetRange(spreadsheetId, `${title}!${column}2:${column}`);
+  return values.map((row) => row[0]?.trim() ?? "").filter(Boolean);
 }
 
 type SheetWrite = {
@@ -351,41 +171,17 @@ export type GoogleSheetValueClear = {
   range: string;
 };
 
-async function writeSheetData(
-  accessToken: string,
-  spreadsheetId: string,
-  data: SheetWrite[],
-): Promise<void> {
-  for (let offset = 0; offset < data.length; offset += 500) {
-    await googleRequest(
-      accessToken,
-      `${GOOGLE_SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          valueInputOption: "RAW",
-          data: data.slice(offset, offset + 500),
-        }),
-      },
-    );
-  }
-}
-
 export async function writeGoogleSheetRanges(
   spreadsheetId: string,
   writes: GoogleSheetValueWrite[],
 ): Promise<void> {
   if (writes.length === 0) return;
-  const accessToken = await getAccessToken();
-  await writeSheetData(
-    accessToken,
-    spreadsheetId,
-    writes.map((write) => ({
-      range: write.range,
-      majorDimension: "ROWS",
-      values: write.values,
-    })),
-  );
+  for (let offset = 0; offset < writes.length; offset += 500) {
+    await appsScriptApiRequest("batchUpdate", {
+      spreadsheetId,
+      writes: writes.slice(offset, offset + 500),
+    });
+  }
 }
 
 export async function clearGoogleSheetRanges(
@@ -393,18 +189,11 @@ export async function clearGoogleSheetRanges(
   ranges: GoogleSheetValueClear[],
 ): Promise<void> {
   if (ranges.length === 0) return;
-  const accessToken = await getAccessToken();
   for (let offset = 0; offset < ranges.length; offset += 500) {
-    await googleRequest(
-      accessToken,
-      `${GOOGLE_SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values:batchClear`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          ranges: ranges.slice(offset, offset + 500).map(({ range }) => range),
-        }),
-      },
-    );
+    await appsScriptApiRequest("batchClear", {
+      spreadsheetId,
+      ranges: ranges.slice(offset, offset + 500).map(({ range }) => range),
+    });
   }
 }
 
@@ -487,7 +276,7 @@ const HEADER_FIELDS: Record<string, string> = {
 
 function fieldValue(header: string, fields: Map<string, string>): string {
   const field = HEADER_FIELDS[normalizeHeader(header)];
-  return field ? fields.get(field) ?? "" : "";
+  return field ? (fields.get(field) ?? "") : "";
 }
 
 function buildRow(headers: string[], row: EnrichedCompanyRow): string[] {
@@ -559,13 +348,9 @@ export function planEnrichedClientSync(
   const addressColumns = headers
     .map((header, index) => ({ header: normalizeHeader(header), index }))
     .filter(({ header }) =>
-      [
-        "observacao",
-        "endereco",
-        "enderecocompleto",
-        "enderecocadastral",
-        "logradouro",
-      ].includes(header),
+      ["observacao", "endereco", "enderecocompleto", "enderecocadastral", "logradouro"].includes(
+        header,
+      ),
     )
     .map(({ index }) => index);
   const existingByCnpj = new Map<string, number[]>();
@@ -624,11 +409,7 @@ export function planEnrichedClientSync(
         if (!proposed) continue;
         const current = existing[column]?.trim() ?? "";
         const field = normalizeHeader(headers[column]);
-        const isSyncMetadata = [
-          "statusdaconsulta",
-          "fonte",
-          "datadaconsulta",
-        ].includes(field);
+        const isSyncMetadata = ["statusdaconsulta", "fonte", "datadaconsulta"].includes(field);
         if (!current || (refreshStatus && isSyncMetadata)) {
           if (current !== proposed) {
             changedColumns.push({ index: column, value: proposed });
@@ -649,11 +430,7 @@ export function planEnrichedClientSync(
         writes.push({
           range: `${title}!${columnName(firstColumn)}${rowIndex + 1}:${columnName(lastColumn)}${rowIndex + 1}`,
           majorDimension: "ROWS",
-          values: [
-            changedColumns
-              .slice(start, offset + 1)
-              .map((change) => change.value),
-          ],
+          values: [changedColumns.slice(start, offset + 1).map((change) => change.value)],
         });
         updatedCells += offset - start + 1;
         offset++;
@@ -692,20 +469,20 @@ export async function syncWithGoogleSheets(
   updatedCells: number;
   skippedRows: number;
 }> {
-  const accessToken = await getAccessToken();
-  const metadata = await getSpreadsheetMetadata(accessToken, spreadsheetId);
-  if (!metadata.sheets?.some((sheet) => sheet.properties?.title === sheetTitle)) {
+  const tabs = await listGoogleSheetTabs(spreadsheetId);
+  if (!tabs.includes(sheetTitle)) {
     throw new Error(`A planilha de destino não possui a aba "${sheetTitle}".`);
   }
 
-  const existingRows = await readSheetValues(accessToken, spreadsheetId, sheetTitle);
+  const existingRows = await readGoogleSheetRange(
+    spreadsheetId,
+    `${quoteSheetTitle(sheetTitle)}!A:AZ`,
+  );
   const plan = planEnrichedClientSync(existingRows, rows, sheetTitle);
-  await writeSheetData(accessToken, spreadsheetId, plan.writes);
+  await writeGoogleSheetRanges(spreadsheetId, plan.writes);
 
   return {
-    spreadsheetUrl:
-      metadata.spreadsheetUrl ??
-      `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+    spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
     appendedRows: plan.appendedRows,
     updatedRows: plan.updatedRows,
     updatedCells: plan.updatedCells,

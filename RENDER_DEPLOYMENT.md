@@ -1,45 +1,106 @@
-# Publicar o bot no Render
+# Render, Apps Script e Google Sheets
 
-O `render.yaml` cria um Web Service Docker com o endpoint de disparo protegido.
-O plano inicial é Free; ele pode dormir quando não recebe chamadas e reiniciar
-limpa o status em memória. Os dados e o progresso dos prospects continuam nas
-planilhas. Para execuções longas ou disponibilidade contínua, altere o plano no
-Render antes de depender do serviço em produção.
+## Arquitetura
 
-## Criar o serviço
+- Um gatilho de tempo do Apps Script chama `iniciarProspeccao()` e inicia o lote
+  no Render.
+- O Render executa o bot e acessa as planilhas pela API Web App do Apps Script.
+- A API do Apps Script aceita somente os IDs de planilha allowlisted nas
+  Script Properties e exige um token compartilhado.
+- A descoberta de empresas usa os dados públicos da Receita Federal. O
+  `PROSPECT_API_BASE_URL`/`PROSPECT_API_KEY` é uma dependência separada usada
+  pelo código para resolver códigos municipais; não é a API da planilha.
 
-1. No Render, escolha **New > Blueprint** e conecte o repositório
-   `sabedoriacomhumor-ai/bot_prospeccao`, branch `main`.
-2. Confirme a criação do serviço `bot-prospeccao`.
-3. Em **Environment**, preencha os valores solicitados pelo Blueprint:
-   - `GOOGLE_SERVICE_ACCOUNT_JSON`: conteúdo JSON da conta de serviço. Compartilhe
-     as planilhas com o `client_email` dessa conta.
-   - `GOOGLE_SHEET_ID`: ID da planilha de destino.
-   - `GOOGLE_SOURCE_SHEET_ID`: ID da planilha de clientes, usada somente para
-     leitura.
-   - `PROSPECT_API_KEY` e `PROSPECT_API_BASE_URL`: credenciais e endereço da API
-     de pesquisa configurada para o bot.
-4. Aguarde o deploy ficar **Live**. A URL terá o formato
-   `https://bot-prospeccao.onrender.com`.
-5. Copie o valor de `BOT_TRIGGER_TOKEN` do ambiente do serviço para as
-   Script Properties do Apps Script. Não coloque esse token no código-fonte.
+## Configurar o Apps Script
 
-O Blueprint não lê o `.env` local nem inclui credenciais no repositório ou na
-imagem Docker. Cadastre os segredos diretamente no ambiente do Render. A conta
-de serviço mostrada anteriormente deve ser revogada e substituída antes do uso.
+No projeto Apps Script vinculado à planilha de destino, copie o conteúdo de
+[`apps-script/prospect-trigger.gs`](./apps-script/prospect-trigger.gs).
 
-## Conectar o Apps Script
+Em **Project Settings > Script Properties**, configure:
 
-Em **Project Settings > Script Properties**, crie:
+| Propriedade              | Valor                                                     |
+| ------------------------ | --------------------------------------------------------- |
+| `GOOGLE_SHEET_ID`        | ID da planilha de destino                                 |
+| `GOOGLE_SOURCE_SHEET_ID` | ID da planilha de clientes (somente leitura pelo bot)     |
+| `GOOGLE_CNAE_SHEET_ID`   | Opcional; use se a aba de CNAEs estiver em outra planilha |
+| `SPREADSHEET_API_TOKEN`  | Segredo aleatório longo compartilhado com o Render        |
+| `RENDER_BASE_URL`        | URL base do serviço Render, sem `/` no final              |
+| `BOT_TRIGGER_TOKEN`      | Valor dessa variável no ambiente do Render                |
 
-- `RENDER_BASE_URL`: URL do serviço, sem `/` no final.
-- `BOT_TRIGGER_TOKEN`: valor configurado no Render.
+Execute `autorizarAcessoPlanilhas()` uma vez no editor e conceda as permissões.
+Depois, em **Deploy > New deployment > Web app**, escolha:
 
-Copie o conteúdo de [`apps-script/prospect-trigger.gs`](./apps-script/prospect-trigger.gs)
-para o editor Apps Script vinculado à planilha. Não coloque o token no arquivo;
-ele é lido das Script Properties.
+- **Execute as:** sua conta.
+- **Who has access:** Anyone.
 
-`iniciarProspeccao()` retorna imediatamente com um ID de execução. A rota
-`/status` informa `running`, `succeeded` ou `failed`; uma segunda execução
-enquanto a primeira estiver ativa recebe HTTP 409. As rotas, exceto `/healthz`,
-exigem o token Bearer.
+A API não retorna dados sem o token `SPREADSHEET_API_TOKEN`, mesmo sendo
+publicada como Web App. Copie a URL terminada em `/exec`.
+
+Quando atualizar o código do Apps Script, publique a alteração em
+**Deploy > Manage deployments > Edit > New version**; salvar o editor sozinho
+não atualiza a versão publicada.
+
+Um `GET` nessa URL deve responder:
+
+```json
+{ "ok": true, "service": "spreadsheet-api" }
+```
+
+## Configurar o Render
+
+No serviço Render, configure estas variáveis:
+
+| Variável                  | Valor                                                  |
+| ------------------------- | ------------------------------------------------------ |
+| `GOOGLE_SHEETS_API_URL`   | URL `/exec` do Web App Apps Script                     |
+| `GOOGLE_SHEETS_API_TOKEN` | Mesmo valor de `SPREADSHEET_API_TOKEN`                 |
+| `GOOGLE_SHEET_ID`         | ID da planilha de destino                              |
+| `GOOGLE_SOURCE_SHEET_ID`  | ID da base de clientes                                 |
+| `GOOGLE_CNAE_SHEET_ID`    | Opcional; planilha separada da aba de CNAEs            |
+| `PROSPECT_API_KEY`        | Chave do provedor de códigos municipais usado pelo bot |
+| `PROSPECT_API_BASE_URL`   | URL base desse provedor                                |
+
+Remova `GOOGLE_SERVICE_ACCOUNT_JSON` do Render: o bot não usa mais a chave de
+conta de serviço para acessar as planilhas. Como a chave anteriormente exposta
+deve ser revogada, não a reutilize.
+
+Depois de salvar as variáveis, aguarde o novo deploy ficar **Live**. O Render
+pode redeployar automaticamente quando o Blueprint é sincronizado.
+
+## Agendamento e execução
+
+No Apps Script, abra **Triggers > Add Trigger** e escolha:
+
+- função: `iniciarProspeccao`
+- origem: **Time-driven**
+- frequência/horário: conforme a rotina desejada
+
+`iniciarProspeccao()` retorna um `runId`; `consultarProspeccao()` retorna
+`running`, `succeeded` ou `failed`. Não inicie outro lote enquanto o status
+estiver `running`.
+
+O endpoint do Render `/healthz` confirma se o serviço está ativo. No plano
+Free, pode haver cold start; se o serviço reiniciar durante uma execução, o
+status em memória será perdido. Os dados já gravados nas planilhas permanecem.
+
+## Atualização do mercado de aço
+
+Depois de publicar a versão atual do Apps Script e do Render, execute:
+
+```powershell
+& .\node_modules\node-portable\node-v22.24.0-win-x64\node.exe .\dist\cli\enrich-steel-market.js
+```
+
+O processo lê `BASE_COMERCIAL`, usa a população estimada de 2025 do IBGE SIDRA,
+o Novo CAGED oficial de outubro de 2026 e grava:
+
+- população e consumo vendido por habitante em `BASE_COMERCIAL`;
+- resumo municipal em `MERCADO_ACO_MUNICIPIOS`;
+- fontes e referências em `FONTES_MERCADO_ACO`;
+- correspondências não confiáveis em `ERROS_ENRIQUECIMENTO_MERCADO`.
+
+O indicador `consumo_aco_kg_capita` representa o volume vendido pelo
+distribuidor dividido pela população municipal; não é consumo nacional ou
+consumo aparente de aço. O CAGED representa movimentações formais de emprego no
+mês e não estoque total de trabalhadores. Os municípios sem correspondência
+oficial confiável são mantidos em erros e não recebem população estimada.

@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   planEnrichedClientSync,
+  readGoogleSheetRange,
   type GoogleSheetSyncPlan,
 } from "../cli/google-sheets";
 
@@ -66,10 +67,7 @@ describe("Google Sheets enriched-client synchronization", () => {
     existing[19] = "2026-01-01";
     existing[20] = "Anotação manual";
 
-    const plan = planEnrichedClientSync(
-      [CLIENT_HEADERS, existing],
-      [ENRICHED_ROW],
-    );
+    const plan = planEnrichedClientSync([CLIENT_HEADERS, existing], [ENRICHED_ROW]);
 
     expect(plan.appendedRows).toBe(0);
     expect(plan.updatedRows).toBe(1);
@@ -78,9 +76,11 @@ describe("Google Sheets enriched-client synchronization", () => {
     expect(plan.writes.some((write) => write.values.flat().includes("Anotação manual"))).toBe(
       false,
     );
-    expect(plan.writes.some((write) => write.values.flat().includes("OCEANICA ENGENHARIA E CONSULTORIA S.A."))).toBe(
-      true,
-    );
+    expect(
+      plan.writes.some((write) =>
+        write.values.flat().includes("OCEANICA ENGENHARIA E CONSULTORIA S.A."),
+      ),
+    ).toBe(true);
   });
 
   it("creates an explicit CEP column and appends new rows below the header", () => {
@@ -91,12 +91,8 @@ describe("Google Sheets enriched-client synchronization", () => {
     expect(plan.appendedRows).toBe(1);
     expect(plan.updatedRows).toBe(0);
     expect(headerWrite?.values[0]).toContain("CEP");
-    expect(rowWrite?.values[0][headerWrite?.values[0].indexOf("CEP") ?? -1]).toBe(
-      "22640102",
-    );
-    expect(rowWrite?.values[0][headerWrite?.values[0].indexOf("Segmento") ?? -1]).toBe(
-      "",
-    );
+    expect(rowWrite?.values[0][headerWrite?.values[0].indexOf("CEP") ?? -1]).toBe("22640102");
+    expect(rowWrite?.values[0][headerWrite?.values[0].indexOf("Segmento") ?? -1]).toBe("");
   });
 
   it("extracts CEPs already present in an existing address without an API result", () => {
@@ -112,8 +108,60 @@ describe("Google Sheets enriched-client synchronization", () => {
   });
 
   it("rejects a populated tab without a CNPJ header", () => {
-    expect(() =>
-      planEnrichedClientSync([["Cliente"], ["Empresa"]], [ENRICHED_ROW]),
-    ).toThrow('não possui uma coluna CNPJ');
+    expect(() => planEnrichedClientSync([["Cliente"], ["Empresa"]], [ENRICHED_ROW])).toThrow(
+      "não possui uma coluna CNPJ",
+    );
+  });
+});
+
+describe("Apps Script Sheets API client", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("sends the shared token and returns the Apps Script result", async () => {
+    vi.stubEnv("GOOGLE_SHEETS_API_URL", "https://script.google.com/macros/s/test/exec");
+    vi.stubEnv("GOOGLE_SHEETS_API_TOKEN", "test-token");
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true, result: [["CNPJ"], ["123"]] }), {
+        status: 200,
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(readGoogleSheetRange("destination-id", "'Prospects'!A1:A")).resolves.toEqual([
+      ["CNPJ"],
+      ["123"],
+    ]);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://script.google.com/macros/s/test/exec",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          action: "readRange",
+          token: "test-token",
+          spreadsheetId: "destination-id",
+          range: "'Prospects'!A1:A",
+        }),
+      }),
+    );
+  });
+
+  it("surfaces errors returned by the Apps Script endpoint", async () => {
+    vi.stubEnv("GOOGLE_SHEETS_API_URL", "https://script.google.com/macros/s/test/exec");
+    vi.stubEnv("GOOGLE_SHEETS_API_TOKEN", "test-token");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ ok: false, error: "unauthorized" }), {
+          status: 200,
+        }),
+      ),
+    );
+
+    await expect(readGoogleSheetRange("destination-id", "'Prospects'!A1:A")).rejects.toThrow(
+      'Apps Script Sheets API rejeitou "readRange"',
+    );
   });
 });
