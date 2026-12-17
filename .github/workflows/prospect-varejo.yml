@@ -2,10 +2,8 @@ name: Prospeccao de varejo
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-  schedule:
-    - cron: "0 6 * * *"
+  # O worker novo é acionado pelo polling abaixo. Este workflow antigo fica
+  # manual durante a migração para não competir com a fila do Neon.
 
 jobs:
   prospect:
@@ -42,6 +40,7 @@ jobs:
 
       - name: Executar prospeccao
         env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           GOOGLE_SHEET_ID: 1WO58NjIIxslftuDX1_CwJP1H4xc7CfrYxJHN-Nb1Epw
           GOOGLE_SOURCE_SHEET_ID: 18WarJapxqvW4s61k5rjE4qTGsDorr29rJ9QkOG0IO2M
@@ -55,7 +54,6 @@ jobs:
           PROSPECT_STATUS: ATIVA
           BRASIL_API_BASE_URL: https://brasilapi.com.br/api
           BRASIL_API_CNPJ_PATH: /cnpj/v1/{cnpj}
-          RECEITA_PROSPECT_LIMIT: 500
+          RECEITA_PROSPECT_LIMIT: 20
         run: |
-          node dist/cli/run-retail-prospects.js
-          node dist/cli/import-prospects.js data/prospects-varejo.csv
+          node dist/cli/process-prospect-job.js

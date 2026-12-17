@@ -251,10 +251,10 @@ function iniciarEtapaProspeccao_(stage, batchSize) {
   }
 
   const currentStatus = consultarProspeccao();
-  if (currentStatus && currentStatus.status === "running") {
+  if (currentStatus && ["queued", "claimed", "running"].indexOf(currentStatus.status) >= 0) {
     throw new Error(
       "Uma execução já está em andamento" +
-        (currentStatus.runId ? ": " + currentStatus.runId : "") +
+        (currentStatus.jobId ? ": " + currentStatus.jobId : (currentStatus.id ? ": " + currentStatus.id : "")) +
         "."
     );
   }

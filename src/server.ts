@@ -1,23 +1,12 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
-import { spawn } from "node:child_process";
+import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { resolve } from "node:path";
-
-type RunStatus = {
-  runId: string;
-  status: "running" | "succeeded" | "failed";
-  stage: ProspectingStage;
-  batchSize: number;
-  startedAt: string;
-  finishedAt?: string;
-  error?: string;
-};
+import { enqueueJob, getJob, getLatestJob, type ProspectingJob } from "./job-store";
 
 export type ProspectingStage = "completo" | "descoberta" | "importacao" | "comercial";
 
 type ServerOptions = {
   token?: string;
-  runJob?: (stage: ProspectingStage, batchSize: number) => Promise<void>;
+  enqueue?: (stage: ProspectingStage, batchSize: number) => Promise<ProspectingJob>;
 };
 
 function sendJson(response: ServerResponse, statusCode: number, body: unknown): void {
@@ -38,42 +27,6 @@ function isAuthorized(request: IncomingMessage, token: string): boolean {
   return provided.length === expected.length && timingSafeEqual(provided, expected);
 }
 
-function runProspectingPipeline(stage: ProspectingStage, batchSize: number): Promise<void> {
-  const args =
-    stage === "importacao"
-      ? [resolve(__dirname, "cli/import-prospects.js"), "data/prospects-varejo.csv"]
-      : stage === "comercial"
-        ? [resolve(__dirname, "cli/sync-commercial-prospects.js")]
-        : [resolve(__dirname, "cli/run-retail-prospects.js")];
-  const env = {
-    ...process.env,
-    PROSPECT_RUN_STAGE: stage,
-    RECEITA_PROSPECT_LIMIT: String(batchSize),
-  };
-  return new Promise((resolveRun, rejectRun) => {
-    const child = spawn(process.execPath, args, {
-      cwd: process.cwd(),
-      stdio: ["ignore", "pipe", "pipe"],
-      env,
-    });
-
-    child.stdout.on("data", (chunk: Buffer) => process.stdout.write(chunk));
-    child.stderr.on("data", (chunk: Buffer) => process.stderr.write(chunk));
-    child.once("error", rejectRun);
-    child.once("close", (code, signal) => {
-      if (code === 0) {
-        resolveRun();
-      } else {
-        rejectRun(
-          new Error(
-            `Prospecting process ended with ${signal ? `signal ${signal}` : `exit code ${code}`}.`,
-          ),
-        );
-      }
-    });
-  });
-}
-
 export function createProspectingHttpServer(
   options: ServerOptions = {},
 ): ReturnType<typeof createServer> {
@@ -81,8 +34,7 @@ export function createProspectingHttpServer(
   if (!token?.trim()) {
     throw new Error("BOT_TRIGGER_TOKEN não configurado.");
   }
-  const runJob = options.runJob ?? runProspectingPipeline;
-  let latestRun: RunStatus | null = null;
+  const enqueue = options.enqueue ?? enqueueJob;
 
   return createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://localhost");
@@ -117,14 +69,6 @@ export function createProspectingHttpServer(
       }
       request.resume();
 
-      if (latestRun?.status === "running") {
-        sendJson(response, 409, {
-          error: "run_already_in_progress",
-          runId: latestRun.runId,
-        });
-        return;
-      }
-
       const stageParam = url.searchParams.get("stage") ?? "completo";
       if (!["completo", "descoberta", "importacao", "comercial"].includes(stageParam)) {
         sendJson(response, 400, { error: "invalid_stage" });
@@ -133,42 +77,9 @@ export function createProspectingHttpServer(
       const stage = stageParam as ProspectingStage;
       const batchParam = Number(url.searchParams.get("batch") ?? process.env.RECEITA_PROSPECT_LIMIT ?? "20");
       const batchSize = Number.isInteger(batchParam) && batchParam > 0 ? batchParam : 20;
-      const runId = randomUUID();
-      latestRun = {
-        runId,
-        status: "running",
-        stage,
-        batchSize,
-        startedAt: new Date().toISOString(),
-      };
-      sendJson(response, 202, { runId, status: "running", stage, batchSize });
-
-      void Promise.resolve()
-        .then(() => runJob(stage, batchSize))
-        .then(() => {
-          latestRun = {
-            runId,
-            status: "succeeded",
-            stage,
-            batchSize,
-            startedAt: latestRun?.startedAt ?? new Date().toISOString(),
-            finishedAt: new Date().toISOString(),
-          };
-          console.info(`Prospecting run ${runId} completed.`);
-        })
-        .catch((error: unknown) => {
-          const message = error instanceof Error ? error.message : String(error);
-          latestRun = {
-            runId,
-            status: "failed",
-            stage,
-            batchSize,
-            startedAt: latestRun?.startedAt ?? new Date().toISOString(),
-            finishedAt: new Date().toISOString(),
-            error: message,
-          };
-          console.error(`Prospecting run ${runId} failed: ${message}`);
-        });
+      void enqueue(stage, batchSize)
+        .then((job) => sendJson(response, 202, { jobId: job.id, status: job.status, stage, batchSize }))
+        .catch((error: unknown) => sendJson(response, 503, { error: error instanceof Error ? error.message : String(error) }));
       return;
     }
 
@@ -178,7 +89,10 @@ export function createProspectingHttpServer(
       return;
     }
     request.resume();
-    sendJson(response, 200, latestRun ?? { status: "idle" });
+    const jobId = url.searchParams.get("jobId");
+    void (jobId ? getJob(jobId) : getLatestJob())
+      .then((job) => sendJson(response, 200, job ?? { status: "idle" }))
+      .catch((error: unknown) => sendJson(response, 503, { error: error instanceof Error ? error.message : String(error) }));
   });
 }
 
