@@ -227,10 +227,12 @@ async function main(): Promise<void> {
     `Descoberta Receita concluída: ${selected.length} municípios, ${cnaes.length} CNAEs; arquivo ${outputPath}.\n`,
   );
 
-  await runCommand(process.execPath, [
-    resolve("dist/cli/import-prospects.js"),
-    outputPath,
-  ]);
+  if (process.env.PROSPECT_RUN_STAGE !== "descoberta") {
+    await runCommand(process.execPath, [
+      resolve("dist/cli/import-prospects.js"),
+      outputPath,
+    ]);
+  }
 }
 
 main().catch((error: unknown) => {

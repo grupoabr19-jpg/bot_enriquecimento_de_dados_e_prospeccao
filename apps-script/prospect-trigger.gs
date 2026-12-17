@@ -223,7 +223,48 @@ function autorizarAcessoPlanilhas() {
 }
 
 function iniciarProspeccao() {
-  return chamarBotRender_("/run", "post", 202);
+  return iniciarEtapaProspeccao_("completo", 20);
+}
+
+function iniciarDescoberta() {
+  return iniciarEtapaProspeccao_("descoberta", 20);
+}
+
+function iniciarImportacao() {
+  return iniciarEtapaProspeccao_("importacao", 20);
+}
+
+function iniciarComercial() {
+  return iniciarEtapaProspeccao_("comercial", 20);
+}
+
+function iniciarEtapaProspeccao_(stage, batchSize) {
+  const allowedStages = ["completo", "descoberta", "importacao", "comercial"];
+  const normalizedStage = String(stage || "").trim().toLowerCase();
+  const normalizedBatchSize = Number(batchSize);
+
+  if (!allowedStages.includes(normalizedStage)) {
+    throw new Error("Etapa inválida. Use completo, descoberta, importacao ou comercial.");
+  }
+  if (!Number.isInteger(normalizedBatchSize) || normalizedBatchSize < 1) {
+    throw new Error("O tamanho do lote deve ser um inteiro maior que zero.");
+  }
+
+  const currentStatus = consultarProspeccao();
+  if (currentStatus && currentStatus.status === "running") {
+    throw new Error(
+      "Uma execução já está em andamento" +
+        (currentStatus.runId ? ": " + currentStatus.runId : "") +
+        "."
+    );
+  }
+
+  const path =
+    "/run?stage=" +
+    encodeURIComponent(normalizedStage) +
+    "&batch=" +
+    encodeURIComponent(normalizedBatchSize);
+  return chamarBotRender_(path, "post", 202);
 }
 
 function consultarProspeccao() {

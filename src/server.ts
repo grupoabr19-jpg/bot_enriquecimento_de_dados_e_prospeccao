@@ -6,14 +6,18 @@ import { resolve } from "node:path";
 type RunStatus = {
   runId: string;
   status: "running" | "succeeded" | "failed";
+  stage: ProspectingStage;
+  batchSize: number;
   startedAt: string;
   finishedAt?: string;
   error?: string;
 };
 
+export type ProspectingStage = "completo" | "descoberta" | "importacao" | "comercial";
+
 type ServerOptions = {
   token?: string;
-  runJob?: () => Promise<void>;
+  runJob?: (stage: ProspectingStage, batchSize: number) => Promise<void>;
 };
 
 function sendJson(response: ServerResponse, statusCode: number, body: unknown): void {
@@ -34,11 +38,23 @@ function isAuthorized(request: IncomingMessage, token: string): boolean {
   return provided.length === expected.length && timingSafeEqual(provided, expected);
 }
 
-function runProspectingPipeline(): Promise<void> {
+function runProspectingPipeline(stage: ProspectingStage, batchSize: number): Promise<void> {
+  const args =
+    stage === "importacao"
+      ? [resolve(__dirname, "cli/import-prospects.js"), "data/prospects-varejo.csv"]
+      : stage === "comercial"
+        ? [resolve(__dirname, "cli/sync-commercial-prospects.js")]
+        : [resolve(__dirname, "cli/run-retail-prospects.js")];
+  const env = {
+    ...process.env,
+    PROSPECT_RUN_STAGE: stage,
+    RECEITA_PROSPECT_LIMIT: String(batchSize),
+  };
   return new Promise((resolveRun, rejectRun) => {
-    const child = spawn(process.execPath, [resolve(__dirname, "cli/run-retail-prospects.js")], {
+    const child = spawn(process.execPath, args, {
       cwd: process.cwd(),
       stdio: ["ignore", "pipe", "pipe"],
+      env,
     });
 
     child.stdout.on("data", (chunk: Buffer) => process.stdout.write(chunk));
@@ -69,7 +85,8 @@ export function createProspectingHttpServer(
   let latestRun: RunStatus | null = null;
 
   return createServer((request, response) => {
-    const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+    const url = new URL(request.url ?? "/", "http://localhost");
+    const pathname = url.pathname;
 
     if (pathname === "/healthz") {
       if (request.method !== "GET") {
@@ -108,20 +125,32 @@ export function createProspectingHttpServer(
         return;
       }
 
+      const stageParam = url.searchParams.get("stage") ?? "completo";
+      if (!["completo", "descoberta", "importacao", "comercial"].includes(stageParam)) {
+        sendJson(response, 400, { error: "invalid_stage" });
+        return;
+      }
+      const stage = stageParam as ProspectingStage;
+      const batchParam = Number(url.searchParams.get("batch") ?? process.env.RECEITA_PROSPECT_LIMIT ?? "20");
+      const batchSize = Number.isInteger(batchParam) && batchParam > 0 ? batchParam : 20;
       const runId = randomUUID();
       latestRun = {
         runId,
         status: "running",
+        stage,
+        batchSize,
         startedAt: new Date().toISOString(),
       };
-      sendJson(response, 202, { runId, status: "running" });
+      sendJson(response, 202, { runId, status: "running", stage, batchSize });
 
       void Promise.resolve()
-        .then(runJob)
+        .then(() => runJob(stage, batchSize))
         .then(() => {
           latestRun = {
             runId,
             status: "succeeded",
+            stage,
+            batchSize,
             startedAt: latestRun?.startedAt ?? new Date().toISOString(),
             finishedAt: new Date().toISOString(),
           };
@@ -132,6 +161,8 @@ export function createProspectingHttpServer(
           latestRun = {
             runId,
             status: "failed",
+            stage,
+            batchSize,
             startedAt: latestRun?.startedAt ?? new Date().toISOString(),
             finishedAt: new Date().toISOString(),
             error: message,
