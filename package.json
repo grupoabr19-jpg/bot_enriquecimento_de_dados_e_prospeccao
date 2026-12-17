@@ -37,6 +37,7 @@
     "commercial:addresses": "node dist/cli/enrich-commercial-addresses.js",
     "steel-market:enrich": "node dist/cli/enrich-steel-market.js",
     "prospect:commercial:sync": "node dist/cli/sync-commercial-prospects.js",
+    "prospect:inactive:resolve": "node dist/cli/enrich-inactive-prospects.js",
     "prospect:commercial:build": "python scripts/build_prospects_commercial.py --clients data/clientes-enriquecidos-export.csv --mapping data/cliente-cnpj.csv",
     "prospect:varejo:receita": "node dist/cli/run-retail-prospects.js",
     "prepublishOnly": "pnpm install && pnpm run build"

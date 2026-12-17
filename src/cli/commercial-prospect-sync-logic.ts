@@ -2,6 +2,7 @@ import { isValidCnpj, normalizeCnpj } from "./cnpj-enrichment";
 
 export type CommercialProspectRecord = {
   cnpj: string;
+  cnaePrincipal?: string;
   razaoSocial: string;
   telefone: string;
   email: string;
@@ -12,6 +13,9 @@ export type CommercialProspectRecord = {
   cidade: string;
   uf: string;
   cep: string;
+  latitude?: string;
+  longitude?: string;
+  tipoCliente?: string;
 };
 
 export function normalizeCep(value: string): string {

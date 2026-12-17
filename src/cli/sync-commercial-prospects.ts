@@ -9,6 +9,9 @@ import {
   type CommercialProspectRecord,
 } from "./commercial-prospect-sync-logic";
 import { lookupCepByStreet } from "./commercial-address-sync";
+import { applyCnaeClassification, classifyCustomerType } from "./cnae-segment-logic";
+import { geocodeAddress } from "./geocoding";
+import { waitBetweenBatches } from "./batch-processing";
 import { isValidCnpj, normalizeCnpj, serializeCsv } from "./cnpj-enrichment";
 import {
   appendGoogleSheetRows,
@@ -90,6 +93,7 @@ function fieldsFromRaw(headers: string[], row: string[], cnpj: string): Commerci
   const endereco = value(row, addressColumn);
   return {
     cnpj,
+    cnaePrincipal: value(row, findColumn(headers, "cnaeprincipal")),
     razaoSocial: value(row, findColumn(headers, "razaosocial", "nomerazaosocial")),
     telefone: value(row, findColumn(headers, "telefone")),
     email: value(row, findColumn(headers, "email")),
@@ -107,6 +111,9 @@ function fieldsFromRaw(headers: string[], row: string[], cnpj: string): Commerci
     uf: value(row, findColumn(headers, "uf", "estado")).toUpperCase(),
     cep:
       normalizeCep(value(row, findColumn(headers, "cep", "codigopostal"))) || extractCep(endereco),
+    tipoCliente: value(row, findColumn(headers, "tipodecliente", "tipocliente")),
+    latitude: value(row, findColumn(headers, "latitude", "lat")),
+    longitude: value(row, findColumn(headers, "longitude", "lon", "lng")),
   };
 }
 
@@ -117,6 +124,7 @@ function fieldsFromCommercial(
 ): CommercialProspectRecord {
   return {
     cnpj,
+    cnaePrincipal: "",
     razaoSocial: value(row, findColumn(headers, "razaosocial", "nomerazaosocial")),
     telefone: value(row, findColumn(headers, "telefone")),
     email: value(row, findColumn(headers, "email")),
@@ -131,6 +139,9 @@ function fieldsFromCommercial(
       extractCep(
         value(row, findColumn(headers, "enderecocadastral", "endereco", "enderecocompleto")),
       ),
+    tipoCliente: value(row, findColumn(headers, "tipodecliente", "tipocliente")),
+    latitude: value(row, findColumn(headers, "latitude", "lat")),
+    longitude: value(row, findColumn(headers, "longitude", "lon", "lng")),
   };
 }
 
@@ -140,6 +151,7 @@ function mergeRecords(
 ): CommercialProspectRecord {
   return {
     cnpj: raw?.cnpj ?? commercial?.cnpj ?? "",
+    cnaePrincipal: raw?.cnaePrincipal || commercial?.cnaePrincipal || "",
     razaoSocial: commercial?.razaoSocial || raw?.razaoSocial || "",
     telefone: commercial?.telefone || raw?.telefone || "",
     email: commercial?.email || raw?.email || "",
@@ -154,6 +166,9 @@ function mergeRecords(
       normalizeCep(raw?.cep ?? "") ||
       extractCep(commercial?.endereco ?? "") ||
       extractCep(raw?.endereco ?? ""),
+    tipoCliente: commercial?.tipoCliente || raw?.tipoCliente || "",
+    latitude: commercial?.latitude || raw?.latitude || "",
+    longitude: commercial?.longitude || raw?.longitude || "",
   };
 }
 
@@ -218,6 +233,10 @@ function buildCommercialRow(headers: string[], record: CommercialProspectRecord)
     ["estado", record.uf],
     ["cep", record.cep],
     ["codigopostal", record.cep],
+    ["tipodecliente", record.tipoCliente ?? ""],
+    ["tipocliente", record.tipoCliente ?? ""],
+    ["latitude", record.latitude ?? ""],
+    ["longitude", record.longitude ?? ""],
   ]);
   return headers.map((header) => fields.get(normalizeHeader(header)) ?? "");
 }
@@ -290,6 +309,7 @@ async function lookupIncomplete(
 ): Promise<Map<string, { record: CommercialProspectRecord; error?: string }>> {
   const results = new Map<string, { record: CommercialProspectRecord; error?: string }>();
   for (let offset = 0; offset < candidates.length; offset += API_CONCURRENCY) {
+    if (offset > 0) await waitBetweenBatches("PROSPECT_API_BATCH_DELAY_MS", 1000);
     const batch = candidates.slice(offset, offset + API_CONCURRENCY);
     const batchResults = await Promise.all(
       batch.map(async ({ cnpj, record }) => ({
@@ -474,7 +494,24 @@ async function main(): Promise<void> {
     const commercial = candidate.commercial
       ? fieldsFromCommercial(commercialHeaders, candidate.commercial.values, candidate.cnpj)
       : undefined;
-    const record = mergeRecords(raw, commercial);
+    let record = applyCnaeClassification(mergeRecords(raw, commercial));
+    if (!record.tipoCliente || record.tipoCliente === "REVISAO") {
+      record = {
+        ...record,
+        tipoCliente: classifyCustomerType(record.segmento, record.cnaePrincipal ?? ""),
+      };
+    }
+    if (!record.latitude || !record.longitude) {
+      const coordinates = await geocodeAddress(
+        record.endereco,
+        record.cidade,
+        record.uf,
+        record.cep,
+      );
+      if (coordinates) {
+        record = { ...record, ...coordinates };
+      }
+    }
     candidateRecords.set(candidate.cnpj, { candidate, record });
     if (missingCommercialFields(record).length > 0) {
       pendingLookups.push({ cnpj: candidate.cnpj, record });

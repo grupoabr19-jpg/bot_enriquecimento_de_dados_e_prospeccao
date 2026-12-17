@@ -13,6 +13,7 @@ import {
   type CnpjCompany,
 } from "./cnpj-api";
 import { serializeCsv } from "./cnpj-enrichment";
+import { waitBetweenBatches } from "./batch-processing";
 import {
   excludeKnownProspects,
   parseProspectCsv,
@@ -151,6 +152,7 @@ export async function importProspects(inputPath: string): Promise<void> {
   const failed: Array<{ cnpj: string; error: string }> = [];
 
   for (let offset = 0; offset < excluded.fresh.length; offset += API_CONCURRENCY) {
+    if (offset > 0) await waitBetweenBatches("PROSPECT_API_BATCH_DELAY_MS", 1000);
     const batch = excluded.fresh.slice(offset, offset + API_CONCURRENCY);
     const results = await Promise.all(
       batch.map(async (candidate) => ({

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { normalizeCnpj, type EnrichedCompanyRow } from "./cnpj-enrichment";
+import { waitBetweenBatches } from "./batch-processing";
 
 const DESTINATION_HEADERS = [
   "Código do Cliente",
@@ -177,6 +178,7 @@ export async function writeGoogleSheetRanges(
 ): Promise<void> {
   if (writes.length === 0) return;
   for (let offset = 0; offset < writes.length; offset += 500) {
+    if (offset > 0) await waitBetweenBatches("GOOGLE_SHEETS_BATCH_DELAY_MS", 300);
     await appsScriptApiRequest("batchUpdate", {
       spreadsheetId,
       writes: writes.slice(offset, offset + 500),
@@ -190,6 +192,7 @@ export async function clearGoogleSheetRanges(
 ): Promise<void> {
   if (ranges.length === 0) return;
   for (let offset = 0; offset < ranges.length; offset += 500) {
+    if (offset > 0) await waitBetweenBatches("GOOGLE_SHEETS_BATCH_DELAY_MS", 300);
     await appsScriptApiRequest("batchClear", {
       spreadsheetId,
       ranges: ranges.slice(offset, offset + 500).map(({ range }) => range),
