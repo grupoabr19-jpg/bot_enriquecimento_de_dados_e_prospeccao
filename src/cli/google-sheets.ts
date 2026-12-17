@@ -165,6 +165,7 @@ type SheetWrite = {
 
 export type GoogleSheetValueWrite = {
   range: string;
+  majorDimension?: "ROWS";
   values: string[][];
 };
 
