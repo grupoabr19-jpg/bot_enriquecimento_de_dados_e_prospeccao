@@ -40,6 +40,8 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          GOOGLE_SHEETS_API_URL: ${{ secrets.GOOGLE_SHEETS_API_URL }}
+          GOOGLE_SHEETS_API_TOKEN: ${{ secrets.GOOGLE_SHEETS_API_TOKEN }}
           GOOGLE_SHEET_ID: 1WO58NjIIxslftuDX1_CwJP1H4xc7CfrYxJHN-Nb1Epw
           GOOGLE_SOURCE_SHEET_ID: 18WarJapxqvW4s61k5rjE4qTGsDorr29rJ9QkOG0IO2M
           GOOGLE_SOURCE_SHEET_TAB: Base de clientes
